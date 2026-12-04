@@ -1,0 +1,32 @@
+# Optional: the same lint + tests as `make check`, only when started by hand (Build >
+# Pipelines > New pipeline). It needs a GitLab runner, and there is none: started on every
+# push, the jobs would stay pending. So run `make check` yourself before every push.
+# Never set up a runner on a computer that can reach the robot (e.g. the hardware PC): its
+# jobs could bypass the server's checks.
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "web"
+
+image: python:3.12-slim
+
+variables:
+  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+
+cache:
+  paths: [.cache/pip]
+
+stages: [lint, test]
+
+before_script:
+  - pip install -q -e ".[dev]"
+
+lint:
+  stage: lint
+  script:
+    - ruff check .
+    - ruff format --check .
+
+test:
+  stage: test
+  script:
+    - pytest

@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+.vscode/
+.idea/
+*.log
+
+# recordings and models stay out of git (size); keep data/README.md
+data/*
+!data/README.md
+!data/points*.json
