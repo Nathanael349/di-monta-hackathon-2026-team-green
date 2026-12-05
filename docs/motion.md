@@ -263,4 +263,5 @@ get it with `make update-hw`. Never work around the server. Details:
 | exact nominal kinematics | the real arm is a few mm off the nominal model |
 | frames from `--replay` | the camera sees what is there now |
 
-So in the slot: new motions slowly first (`speed=`), someone at the pendant.
+So in the slot: new motions at 10 % → 50 % → 100 % (`speed=`; trajectories: longer times),
+someone at the pendant.

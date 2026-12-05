@@ -83,7 +83,9 @@ the file with **Import points (JSON)…** ([motion.md](motion.md#taught-points))
 - **One of you at the teach pendant, hand near the emergency stop, during every motion.** Swap
   about every 30 minutes.
 - Nobody inside the robot's reach while it can move.
-- New code runs **slowly first** (`speed=` arguments), with the robot clear of the object.
+- New code runs **slowly first: 10 % → 50 % → 100 %**, the next step only when it ran as
+  expected: a tenth, then half of your planned `speed=`; trajectories need the slider at 100 %, so
+  stretch their times instead (×10, ×2, ×1). With the robot clear of the object.
 - The GUI's STOP and `hw.stop()` stop a motion. **The emergency stop is the red button on the
   pendant.**
 - The server's checks (limits, workspace, speed) catch mistakes. They do **not** know about

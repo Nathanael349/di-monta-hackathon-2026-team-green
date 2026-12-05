@@ -164,7 +164,9 @@ Every move blocks until the robot has arrived and returns `{"status": "arrived" 
 ## Rules at the robot
 
 - One person at the pendant, hand near the emergency stop, during **every** run.
-- New code runs at 10–20 % speed first (`speed=` arguments), away from the object.
+- New code runs at 10 % → 50 % → 100 % speed, the next step only when it ran as expected:
+  a tenth, then half of your planned `speed=`; trajectories need the slider at 100 %, so
+  stretch their times instead (×10, ×2, ×1). Away from the object.
 - Name the points you teach `<team>_<what>`. Leave the robot at `home`.
 
 ## Working together
