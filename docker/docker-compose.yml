@@ -1,0 +1,30 @@
+# All `make ros-*` targets run `docker compose -f docker/docker-compose.yml run --rm ros2 ...`.
+# The repo is bind-mounted at /ws; the image holds dependencies only.
+services:
+  ros2:
+    build:
+      context: ..
+      dockerfile: docker/ros2.Dockerfile
+    image: team-green/ros2:jazzy
+    # Host UID so files written to the bind mount (colcon build, data/) are not root-owned.
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    # Host networking: reaches the hardware server on localhost:8080, as `make run` does.
+    network_mode: host
+    ipc: host
+    volumes:
+      - ..:/ws
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw
+    working_dir: /ws
+    environment:
+      HOME: /tmp/home
+      DISPLAY: ${DISPLAY:-:0}
+      QT_X11_NO_MITSHM: "1"
+      ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-42}
+      # Other teams share the network: our nodes only see nodes on this PC.
+      ROS_AUTOMATIC_DISCOVERY_RANGE: LOCALHOST
+      # Software OpenGL (Mesa llvmpipe): works on every PC, fast enough for one robot.
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      MESA_LOADER_DRIVER_OVERRIDE: llvmpipe
+    # No `gpus:`, no devices, no --privileged: nothing here needs the hardware.
+    stdin_open: true
+    tty: true

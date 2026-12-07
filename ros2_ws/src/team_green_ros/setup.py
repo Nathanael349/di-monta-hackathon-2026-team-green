@@ -1,0 +1,21 @@
+from glob import glob
+
+from setuptools import setup
+
+PKG = "team_green_ros"
+
+setup(
+    name=PKG,
+    version="0.1.0",
+    packages=[PKG],
+    data_files=[
+        ("share/ament_index/resource_index/packages", [f"resource/{PKG}"]),
+        (f"share/{PKG}", ["package.xml"]),
+        (f"share/{PKG}/launch", glob("launch/*.py")),
+        (f"share/{PKG}/config", glob("config/*")),
+    ],
+    install_requires=["setuptools"],
+    tests_require=["pytest"],
+    zip_safe=True,
+    entry_points={"console_scripts": [f"hw_bridge = {PKG}.hw_bridge:main"]},
+)

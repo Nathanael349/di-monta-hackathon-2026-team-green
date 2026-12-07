@@ -3,6 +3,7 @@ BIN  := $(VENV)/bin
 URL  ?= http://localhost:8080
 
 .PHONY: help install check lint format test run dry-run gui sim sim-dry-run update-hw hooks clean
+.PHONY: ros-setup ros-image ros-build ros-shell ros-up ros-down ros-test ros-sim ros-run ros-clean
 
 # own PC: SIM_ARGS="--replay data/cell_recordings --points data/points.yaml"
 SIM_ARGS ?=
@@ -22,6 +23,12 @@ help:
 	@echo "make sim-dry-run"
 	@echo "make update-hw  get the organisers' newest hw_client.py + sim_hw.py"
 	@echo "make hooks      run 'make lint' before every commit"
+	@echo ""
+	@echo "ROS 2 + MoveIt in Docker (docs/ros_docker.md):"
+	@echo "make ros-sim    RViz + MoveIt on SimHardware: drag, Plan, Execute"
+	@echo "make ros-run    the same against the hardware server (URL=$(URL)): YOUR SLOT ONLY"
+	@echo "make ros-shell  shell in the container      make ros-build  colcon build"
+	@echo "make ros-test   colcon test                 make ros-setup  rebuild the image"
 
 $(BIN)/python:
 	python3 -m venv $(VENV)
@@ -38,8 +45,9 @@ lint:
 format:
 	$(BIN)/ruff check --fix . && $(BIN)/ruff format .
 
+# PYTHONPATH cleared: a sourced host ROS would load its pytest plugins into the venv.
 test:
-	$(BIN)/pytest
+	PYTHONPATH= $(BIN)/pytest
 
 run:
 	$(BIN)/python -m team_solution --url $(URL)
@@ -64,6 +72,57 @@ update-hw:
 
 hooks:
 	git config core.hooksPath scripts/hooks
+
+# ---------------------------------------------------------------- ROS 2 in Docker
+# The image holds dependencies only; this checkout is mounted at /ws and colcon builds
+# into ros2_ws/. Nothing runs on the host but docker compose. See docs/ros_docker.md.
+export HOST_UID := $(shell id -u)
+export HOST_GID := $(shell id -g)
+export COMPOSE_PROJECT_NAME ?= teamgreen-$(notdir $(CURDIR))
+export ROS_DOMAIN_ID ?= 42
+ROS_IMAGE  := team-green/ros2:jazzy
+COMPOSE    ?= docker compose -f docker/docker-compose.yml
+ROS_RUN    := $(COMPOSE) run --rm ros2
+# >= 1 stretches every trajectory (10 % -> 50 % -> 100 %: TIME_SCALE=10, 2, 1)
+TIME_SCALE ?= 1.0
+ROS_LAUNCH := ros2 launch team_green_ros plan.launch.py time_scale:=$(TIME_SCALE)
+# Let the container's RViz open a window on this desktop (same user, local only).
+XHOST       = -@xhost +SI:localuser:$$(id -un) >/dev/null 2>&1
+
+ros-setup:
+	$(COMPOSE) build
+
+ros-image:
+	@docker image inspect $(ROS_IMAGE) >/dev/null 2>&1 || $(COMPOSE) build
+
+ros-build: ros-image
+	$(ROS_RUN) bash -c 'cd ros2_ws && colcon build --symlink-install --event-handlers console_cohesion+'
+
+ros-shell: ros-image
+	$(XHOST)
+	$(ROS_RUN) bash
+
+ros-up: ros-image
+	$(XHOST)
+	$(COMPOSE) up -d ros2
+
+ros-down:
+	$(COMPOSE) down
+
+ros-test: ros-build
+	$(ROS_RUN) bash -c 'cd ros2_ws && (colcon test --event-handlers console_direct+ || true) && colcon test-result --verbose'
+
+ros-sim: ros-build
+	$(XHOST)
+	$(ROS_RUN) $(ROS_LAUNCH) sim:=true
+
+ros-run: ros-build
+	@echo "!! Execute in RViz moves the REAL robot via $(URL). Hand on the e-stop. !!"
+	$(XHOST)
+	$(ROS_RUN) $(ROS_LAUNCH) sim:=false url:=$(URL)
+
+ros-clean:
+	rm -rf ros2_ws/build ros2_ws/install ros2_ws/log
 
 clean:
 	rm -rf .pytest_cache .ruff_cache build *.egg-info

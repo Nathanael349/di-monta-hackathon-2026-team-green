@@ -1,0 +1,16 @@
+# Planning limits: the hardware server's caps (docs/motion.md), not the UR20's own.
+# joint speed <= 1.0 rad/s (checked by the server), acceleration <= 1.4 rad/s^2 (not checked:
+# ours to respect). RViz's "Velocity/Acceleration Scaling" starts at 10 % (below).
+default_velocity_scaling_factor: 0.1
+default_acceleration_scaling_factor: 0.1
+joint_limits:
+  shoulder_pan_joint: &lim
+    has_velocity_limits: true
+    max_velocity: 1.0
+    has_acceleration_limits: true
+    max_acceleration: 1.4
+  shoulder_lift_joint: *lim
+  elbow_joint: *lim
+  wrist_1_joint: *lim
+  wrist_2_joint: *lim
+  wrist_3_joint: *lim
