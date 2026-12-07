@@ -137,6 +137,7 @@ docs/guidelines.md  the team guideline: what is yours, rhythm, safety, new capab
 docs/cheatsheet.md  commands, the hw interface, limits, camera, slot checklist
 docs/motion.md      moving the robot: joint and TCP space, relative moves, own planners
 docs/camera.md      frames, depth, pixel → robot base, recordings
+docs/presentation.ppsx  the day-1 presentation (PowerPoint Show: opens as a slide show)
 ```
 
 ## The interface in a few lines
