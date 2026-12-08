@@ -33,6 +33,23 @@ make run URL=http://localhost:8081   # or your task, as on the robot
 
 `MUJOCO_ARGS="--door 90"` starts with the door open. `make mujoco-headless` runs without a window.
 
+## The door
+
+The door is latched. Pushing the **top of the knob** on its lock side in (4° of its rocker)
+releases it; once opened and shut again, it latches. With the vacuum on (`hw.gripper("close")`),
+the cup grips the door when it comes within 1 cm of it; `"open"` lets go.
+`state()["door"]` gives the simulated truth: `deg`, `knob_deg`, `locked`, `gripped`.
+
+```bash
+make mujoco-door                       # watch: push the knob, grip the door, swing it to 80°
+make mujoco-door MUJOCO_ARGS="--rate 3"  # three times faster
+```
+
+`mujoco_cell/door_demo.py` takes its targets from the model, not the camera, and moves only with
+the server's calls (`move_joints`, `move_path`, `gripper`). The knob is at the edge of the
+UR20's reach (1.55 m), so the cup can approach it from 4 cm at most. After the swing, the arm
+folds in before it turns home: a straight joint move home goes through the open door.
+
 In RViz: drag the goal, then **Plan** and **Execute** ([ros_docker.md](ros_docker.md)). In the
 MuJoCo window: left-drag rotates, right-drag pans, scroll zooms. Double-click the door, then
 Ctrl + right-drag to push it.
@@ -59,5 +76,8 @@ hw.gripper("close")  # suction on (tool output 0); "open": off
   Nothing stops it; collisions are yours to avoid, as on the robot.
 - **The camera is ideal:** no lens distortion (`intrinsics.model` is `none`), no noise. `extrinsics`
   is the simulated truth, so `geometry.camera_to_base` works directly.
-- **Suction is shown, not simulated:** switching it doesn't pick anything up.
-- Not modelled: the cabinet's 4° lean, the door lock, cables, other teams' points.
+- **Suction grips the door only** (a ball joint at the cup's tip, no force limit): nothing else
+  is picked up.
+- **The latch and the knob are guesses:** its travel, spring and the 4° that release it. The door
+  doesn't pop open when it's released.
+- Not modelled: the cabinet's 4° lean, cables, other teams' points.

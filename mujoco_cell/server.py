@@ -9,8 +9,9 @@ Anything that talks to the hardware server talks to this instead, unchanged:
 ``HardwareClient("http://localhost:8081")``, ``make run URL=http://localhost:8081``, and MoveIt
 through ``make ros-mujoco``. Checks and refusals are SimHardware's, the same as the server's.
 Motions take their real time and are shown in the window; ``hw.rgbd()`` renders the D455.
-Suction: ``hw.gripper("close")`` switches the vacuum on (tool output 0), ``"open"`` off; it is
-shown, not simulated (nothing is picked up).
+Suction: ``hw.gripper("close")`` switches the vacuum on (tool output 0), ``"open"`` off. With
+the vacuum on, the cup grips the door when it comes within reach of it. The door is latched
+until the top of its knob is pushed in. ``state()["door"]`` is the simulated truth.
 """
 
 from __future__ import annotations
@@ -65,6 +66,9 @@ class MujocoHardware(SimHardware):
         self._stop = threading.Event()
         self._renders: queue.Queue = queue.Queue()
         self.running = threading.Event()  # set while `loop` runs
+        self.latch = w.Latch(model)
+        self.rate = 1.0  # simulated seconds per real second (tests run faster)
+        self.vacuum = False
         self.data.qpos[self.arm] = self.q
         mujoco.mj_forward(model, data)
 
@@ -105,7 +109,26 @@ class MujocoHardware(SimHardware):
     def state(self) -> dict:
         s = super().state()
         s["backend"], s["busy"] = "mujoco", self._motion is not None
+        s["door"] = self.door()
         return s
+
+    def door(self) -> dict:
+        """The simulated truth: door and knob angles (deg), latched, gripped by the cup."""
+        m, d = self.model, self.data
+        with self.lock:
+            return {
+                "deg": round(float(np.degrees(d.qpos[self.latch.door])), 2),
+                "knob_deg": round(float(np.degrees(d.qpos[self.latch.knob])), 2),
+                "locked": self.latch.locked(d),
+                "gripped": bool(d.eq_active[m.equality("suction").id]),
+            }
+
+    def gripper(self, *a, **k) -> dict:
+        r = super().gripper(*a, **k)
+        self.vacuum = self.gripper_state()["closed"]
+        with self.lock:
+            w.suction(self.model, self.data, self.vacuum)
+        return r
 
     def info(self) -> dict:
         i = super().info()
@@ -143,7 +166,7 @@ class MujocoHardware(SimHardware):
         if motion is None:
             return
         times, positions, start, done = motion
-        t = time.monotonic() - start
+        t = (time.monotonic() - start) * self.rate
         p = np.asarray(positions)
         self.q = [float(np.interp(t, times, p[:, j])) for j in range(6)]
         if t >= times[-1] or self._stop.is_set():
@@ -180,7 +203,7 @@ class MujocoHardware(SimHardware):
     def loop(self, viewer=None, until: threading.Event | None = None) -> None:
         """Main thread: play motions, step the door's physics, render frames, update the window."""
         m, d = self.model, self.data
-        steps = max(1, round(1 / FPS / m.opt.timestep))
+        steps = max(1, round(self.rate / FPS / m.opt.timestep))
         renderer = None
         self.running.set()
         try:
@@ -191,6 +214,8 @@ class MujocoHardware(SimHardware):
                     for _ in range(steps):  # the arm is kinematic: hold it, step the rest
                         d.qpos[self.arm], d.qvel[self.arm_dof] = self.q, 0
                         mujoco.mj_step(m, d)
+                        self.latch.step(d)
+                    w.suction(m, d, self.vacuum)
                     d.qpos[self.arm] = self.q
                     mujoco.mj_forward(m, d)
                 while not self._renders.empty():

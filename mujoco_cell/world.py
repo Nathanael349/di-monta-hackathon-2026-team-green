@@ -6,7 +6,9 @@ World frame = the robot controller's *Base* frame (m), the frame of ``hw.tcp_pos
 Every value says where it comes from: TAPE (our tape measure), PHOTO, SHEET (datasheet),
 CALIB (our camera calibration, slot 8.12.) or GUESS (measure it).
 The table, the machine and its door are the CAD in ``models/`` (mm, y up), placed as in
-``di.monta_Master_Assembly.stl``. Not modelled: the cabinet's 4 deg lean, the door lock, cables.
+``di.monta_Master_Assembly.stl``. The door is latched shut: pushing the top of the knob on its
+lock side in releases it (``Latch``), shutting it latches it again. ``suction`` grips the door
+with the cup. Not modelled: the cabinet's 4 deg lean, cables.
 """
 
 from __future__ import annotations
@@ -35,8 +37,14 @@ BASE_IN_ASM = np.array([0.0, TABLE_H + BASE_PLATE, TABLE_D / 2 - BASE_TO_EDGE])
 # --- machine: body and door parts -> assembly, turned 180 deg about y to face the table
 R_ASM_MACHINE = np.diag([-1.0, 1, -1])
 MACHINE_IN_ASM = np.array([-216.5, 0.0, 1500.0])  # CAD: fits the assembly to ~2 mm
-HINGE = np.array([-302.5, 0.0, 114.7])  # CAD, door part: outer edge away from the handle
+HINGE = np.array([-302.5, 0.0, 114.7])  # CAD, door part: outer edge away from the knob
 DOOR_MASS = 25.0  # GUESS
+# the knob: a rocker plate (80 x 25 mm) on a stem out of the door's lock-side edge, door part
+KNOB_PIVOT = np.array([322.5, 1245.0, 37.5])  # CAD: where the stem meets the plate
+KNOB_RANGE = np.radians([-3.0, 10.0])  # GUESS: + = top pushed in
+KNOB_UNLOCK = np.radians(4.0)  # GUESS: the top pushed in this far releases the latch
+KNOB_SPRING = 0.5  # GUESS: N m/rad back to rest
+SUCTION_REACH = 0.01  # GUESS: the vacuum grips a surface this close to the cup (m)
 
 # --- end effector: Schmalz ECBPi 12 24V-DC M12-8 (10.03.01.00314), on the flange axis
 FLANGE_PLATE = 0.010  # GUESS: adapter plate flange -> ECBPi
@@ -109,8 +117,11 @@ def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers
             body.gravcomp = 1  # the arm is driven kinematically; no sagging between updates
     box, cyl = mujoco.mjtGeom.mjGEOM_BOX, mujoco.mjtGeom.mjGEOM_CYLINDER
 
-    def cad(body, name, file, rot, pos, rgba, **more):
-        spec.add_mesh(name=name, file=str(CAD / f"di.monta_{file}.stl"), scale=[0.001] * 3)
+    def cad(body, name, file, rot, pos, rgba, mesh=None, **more):
+        if mesh is None:
+            spec.add_mesh(name=name, file=str(CAD / f"di.monta_{file}.stl"), scale=[0.001] * 3)
+        else:  # (vertices mm, faces)
+            spec.add_mesh(name=name, uservert=(mesh[0] / 1000).ravel(), userface=mesh[1].ravel())
         return body.add_geom(name=name, type=mujoco.mjtGeom.mjGEOM_MESH, meshname=name,
                              pos=pos, quat=quat(rot), rgba=rgba, **more)  # fmt: skip
 
@@ -131,8 +142,19 @@ def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers
                           quat=quat(r_machine))  # fmt: skip
     door.add_joint(name="door", type=mujoco.mjtJoint.mjJNT_HINGE, axis=[0, -1, 0],
                    range=np.radians([0, 120]), limited=True, damping=5.0)  # fmt: skip
-    cad(door, "door_panel", "02-010_machine_door", np.eye(3), -HINGE / 1000, DARK, mass=DOOR_MASS)
+    panel, plate = _door_and_knob()
+    cad(door, "door_panel", "", np.eye(3), -HINGE / 1000, DARK, mesh=panel, mass=DOOR_MASS)
     spec.add_exclude(bodyname1="world", bodyname2="door")  # it rests shut against the cabinet
+    knob = door.add_body(name="knob", pos=(KNOB_PIVOT - HINGE) / 1000)
+    knob.add_joint(name="knob", type=mujoco.mjtJoint.mjJNT_HINGE, axis=[0, 0, 1], range=KNOB_RANGE,
+                   limited=True, stiffness=KNOB_SPRING, damping=0.02, armature=1e-4)  # fmt: skip
+    cad(knob, "knob", "", np.eye(3), np.zeros(3), STEEL, mesh=plate, mass=0.05)
+    spec.add_exclude(bodyname1="world", bodyname2="knob")
+    eq = mujoco.mjtEq
+    spec.add_equality(name="door_lock", type=eq.mjEQ_JOINT, name1="door",
+                      objtype=mujoco.mjtObj.mjOBJ_JOINT, active=door_deg == 0)  # fmt: skip
+    spec.add_equality(name="suction", type=eq.mjEQ_CONNECT, name1="tool0", name2="door",
+                      objtype=mujoco.mjtObj.mjOBJ_BODY, active=False)  # fmt: skip
 
     tool0 = spec.body("tool0")
     # Schmalz ECBPi with its suction cup, along the flange's z axis
@@ -171,6 +193,72 @@ def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers
     data.qpos[model.joint("door").qposadr[0]] = np.radians(door_deg)
     mujoco.mj_forward(model, data)
     return model, data
+
+
+def _door_and_knob():
+    """The door's CAD split into the panel and the knob's rocker plate (mm, door part frame)."""
+    import trimesh
+
+    mesh = trimesh.load(CAD / "di.monta_02-010_machine_door.stl")
+    on_plate = (mesh.vertices[mesh.faces][:, :, 0] > KNOB_PIVOT[0] - 0.1).all(axis=1)
+    out = []
+    for keep, origin in ((~on_plate, HINGE * 0), (on_plate, KNOB_PIVOT)):
+        faces = mesh.faces[keep]
+        used, faces = np.unique(faces, return_inverse=True)
+        out.append((mesh.vertices[used] - origin, faces.reshape(-1, 3)))
+    return out
+
+
+class Latch:
+    """
+    The door's lock, an equality that holds the door shut. Pushing the knob's top in past
+    ``KNOB_UNLOCK`` releases it; once the door has been opened and is shut again, it locks.
+    Call ``step`` after every physics step.
+    """
+
+    def __init__(self, model) -> None:
+        self.eq = model.equality("door_lock").id
+        self.door = int(model.joint("door").qposadr[0])
+        self.knob = int(model.joint("knob").qposadr[0])
+        self.opened = False
+
+    def locked(self, data) -> bool:
+        return bool(data.eq_active[self.eq])
+
+    def step(self, data) -> None:
+        if data.eq_active[self.eq]:
+            if data.qpos[self.knob] > KNOB_UNLOCK:
+                data.eq_active[self.eq], self.opened = 0, False
+        elif data.qpos[self.door] > np.radians(3):
+            self.opened = True
+        elif self.opened and data.qpos[self.door] < np.radians(0.5):
+            data.eq_active[self.eq] = 1
+
+
+def suction(model, data, on: bool) -> bool:
+    """
+    The vacuum: on, it grips the door if the cup is within ``SUCTION_REACH`` of it (a ball joint
+    at the cup's tip); off, it lets go. Returns whether the door is gripped.
+    """
+    eq = model.equality("suction").id
+    if not on:
+        data.eq_active[eq] = 0
+        return False
+    if data.eq_active[eq]:
+        return True
+    tip, axis = data.site("tcp").xpos, data.site("tcp").xmat.reshape(3, 3)[:, 2]
+    back = 0.005  # from inside the cup, in case it is pressed in a little
+    geom = np.zeros(1, np.int32)
+    groups = np.array([1, 0, 0, 0, 0, 0], np.uint8)  # the cell's CAD, not the arm's meshes
+    cup = model.body("tool0").id
+    dist = mujoco.mj_ray(model, data, tip - back * axis, axis, groups, 1, cup, geom)
+    if not 0 <= dist <= SUCTION_REACH + back or model.geom_bodyid[geom[0]] != model.body("door").id:
+        return False
+    door = data.body("door")
+    model.eq_data[eq, :3] = [0, 0, TCP_Z]  # on tool0
+    model.eq_data[eq, 3:6] = door.xmat.reshape(3, 3).T @ (tip - door.xpos)  # on the door
+    data.eq_active[eq] = 1
+    return True
 
 
 HOME = [0.0, -np.pi / 2, np.pi / 2, -np.pi / 2, -np.pi / 2, 0.0]  # = SimHardware's HOME

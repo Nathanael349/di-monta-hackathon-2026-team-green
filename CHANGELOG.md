@@ -4,6 +4,9 @@ Newest first. One line per change that matters to a teammate or the jury.
 
 ## [Unreleased]
 
+- MuJoCo cell: the door is latched until the top of its knob is pushed in, and the suction cup
+  grips it. `make mujoco-door` shows the arm unlatch the door and swing it open.
+
 - The cell in MuJoCo (desk only), from CAD: the UR20 (`ur_description`), the table, machine
   and door (`models/`), Schmalz ECBPi suction gripper, D455 with our calibration. It answers
   like the hardware server: `make mujoco`, then `make ros-mujoco` (MoveIt) or `make run URL=http://localhost:8081`. See `docs/mujoco.md`.

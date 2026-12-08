@@ -4,7 +4,7 @@ URL  ?= http://localhost:8080
 
 .PHONY: help install check lint format test run dry-run gui sim sim-dry-run update-hw hooks clean
 .PHONY: ros-setup ros-image ros-build ros-shell ros-up ros-down ros-test ros-sim ros-run ros-clean
-.PHONY: install-sim mujoco-model mujoco mujoco-headless ros-mujoco
+.PHONY: install-sim mujoco-model mujoco mujoco-headless mujoco-door ros-mujoco
 
 # own PC: SIM_ARGS="--replay data/cell_recordings --points data/points.yaml"
 SIM_ARGS ?=
@@ -35,6 +35,7 @@ help:
 	@echo "make install-sim    add MuJoCo to the venv     make mujoco-model  UR20 for it (Docker, once)"
 	@echo "make mujoco         window + hardware server on $(MUJOCO_URL)"
 	@echo "make ros-mujoco     MoveIt + RViz driving it (second terminal)"
+	@echo "make mujoco-door    watch the arm unlatch the door and open it by suction"
 
 $(BIN)/python:
 	python3 -m venv $(VENV)
@@ -151,6 +152,9 @@ mujoco: data/ur20_mujoco/ur20.xml
 
 mujoco-headless: data/ur20_mujoco/ur20.xml
 	PYTHONPATH= $(BIN)/python -m mujoco_cell --port $(MUJOCO_PORT) --headless $(MUJOCO_ARGS)
+
+mujoco-door: data/ur20_mujoco/ur20.xml
+	PYTHONPATH= $(BIN)/python -m mujoco_cell.door_demo $(MUJOCO_ARGS)
 
 data/ur20_mujoco/ur20.xml:
 	$(MAKE) mujoco-model

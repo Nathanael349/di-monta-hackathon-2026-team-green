@@ -132,3 +132,50 @@ def test_suction_and_camera(cell):
         pytest.skip(f"cannot render: {err.detail}")
     assert frame["color"].shape == (720, 1280, 3) and frame["depth"].dtype == np.uint16
     assert frame["intrinsics"]["fx"] == w.INTRINSICS["fx"] and frame["extrinsics"] is not None
+
+
+def _settle(model, data, latch, seconds, torque=0.0):
+    door = model.joint("door").dofadr[0]
+    for _ in range(round(seconds / model.opt.timestep)):
+        data.qfrc_applied[door] = torque
+        mujoco.mj_step(model, data)
+        latch.step(data)
+    return np.degrees(data.qpos[latch.door])
+
+
+def test_door_is_latched_until_the_knob_is_pushed_and_latches_when_shut():
+    model, data = w.build()
+    latch = w.Latch(model)
+    assert _settle(model, data, latch, 1.0, torque=50) < 0.5  # pulled hard, locked
+    data.qpos[latch.knob] = w.KNOB_UNLOCK + 0.01  # the top of the knob pushed in
+    _settle(model, data, latch, 0.01)
+    assert not latch.locked(data)
+    assert _settle(model, data, latch, 1.0, torque=50) > 10  # opens
+    _settle(model, data, latch, 3.0, torque=-50)  # pushed shut
+    assert latch.locked(data)
+    assert _settle(model, data, latch, 1.0, torque=50) < 0.5
+
+
+def test_suction_grips_the_door_only_within_reach():
+    model, data = w.build()
+    assert not w.suction(model, data, True)  # at home: nothing near the cup
+    assert not data.eq_active[model.equality("suction").id]
+
+
+def test_door_demo_pushes_the_knob_and_swings_the_door_open():
+    from mujoco_cell.door_demo import OPEN_DEG, open_door
+
+    model, data = w.build()
+    hw = MujocoHardware(model, data)
+    hw.rate = 6.0
+    stop = threading.Event()
+    loop = threading.Thread(target=hw.loop, kwargs={"until": stop}, daemon=True)
+    loop.start()
+    hw.running.wait(5)
+    try:
+        door = open_door(hw, log=lambda _: None)
+    finally:
+        stop.set()
+        loop.join(5)
+    assert abs(door["deg"] - OPEN_DEG) < 3 and not door["gripped"]
+    assert np.allclose(hw.joints(), w.HOME, atol=1e-6)
