@@ -1,0 +1,23 @@
+# Desk only: never run this on the hardware PC or against the robot. See docs/ros.md.
+services:
+  ros:
+    image: team-green-ros:jazzy
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"  # so files you create stay yours
+    group_add:
+      - "${RENDER_GID:-992}"  # graphics device, for RViz
+    network_mode: host
+    ipc: host
+    devices:
+      - /dev/dri
+    volumes:
+      - .:/ws
+      - /tmp/.X11-unix:/tmp/.X11-unix
+    environment:
+      DISPLAY: ${DISPLAY:-:0}
+      HOME: /tmp
+      QT_X11_NO_MITSHM: "1"
+      ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-42}
+      ROS_AUTOMATIC_DISCOVERY_RANGE: LOCALHOST  # nothing visible to the network

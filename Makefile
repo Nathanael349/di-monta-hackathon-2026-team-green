@@ -2,7 +2,8 @@ VENV ?= .venv
 BIN  := $(VENV)/bin
 URL  ?= http://localhost:8080
 
-.PHONY: help install check lint format test run dry-run gui sim sim-dry-run update-hw hooks clean
+.PHONY: help install check lint format test run dry-run gui sim sim-dry-run update-hw hooks clean \
+        docker-build docker-shell docker-moveit mujoco-model latch latch-view
 
 # own PC: SIM_ARGS="--replay data/cell_recordings --points data/points.yaml"
 SIM_ARGS ?=
@@ -22,6 +23,11 @@ help:
 	@echo "make sim-dry-run"
 	@echo "make update-hw  get the organisers' newest hw_client.py + sim_hw.py"
 	@echo "make hooks      run 'make lint' before every commit"
+	@echo "make docker-build   ROS 2 + MoveIt image (own PC, see docs/ros.md)"
+	@echo "make docker-shell   a shell in that image"
+	@echo "make docker-moveit  MoveIt + RViz with a pretend UR20"
+	@echo "make mujoco-model   UR20 for MuJoCo in data/ur20_mujoco/"
+	@echo "make latch          door + floor catch physics (latch-view: watch one case)"
 
 $(BIN)/python:
 	python3 -m venv $(VENV)
@@ -64,6 +70,32 @@ update-hw:
 
 hooks:
 	git config core.hooksPath scripts/hooks
+
+# ROS 2 + MoveIt in Docker, own PC only
+COMPOSE = HOST_UID=$$(id -u) HOST_GID=$$(id -g) \
+          RENDER_GID=$$(getent group render | cut -d: -f3) docker compose
+# let your own user's processes (the container) open windows
+XAUTH = -xhost +SI:localuser:$$(id -un) >/dev/null 2>&1
+
+docker-build:
+	$(COMPOSE) build
+
+docker-shell:
+	$(XAUTH)
+	$(COMPOSE) run --rm ros bash
+
+docker-moveit:
+	$(XAUTH)
+	$(COMPOSE) run --rm ros bash docker/moveit_sim.sh
+
+mujoco-model:
+	$(COMPOSE) run --rm ros python docker/ur20_mujoco.py
+
+latch:
+	$(BIN)/python scripts/latch_physics.py
+
+latch-view:
+	$(BIN)/python scripts/latch_physics.py --view
 
 clean:
 	rm -rf .pytest_cache .ruff_cache build *.egg-info

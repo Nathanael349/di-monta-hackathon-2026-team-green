@@ -1,0 +1,4 @@
+# The image only needs these; the repo itself is mounted when the container runs.
+*
+!pyproject.toml
+!README.md
