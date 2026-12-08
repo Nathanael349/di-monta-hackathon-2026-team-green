@@ -320,8 +320,9 @@ def main(argv: list[str] | None = None) -> None:
     model, data = w.build(door_deg=args.door)
     hw = MujocoHardware(model, data, points=args.points)
     server = serve(hw, args.port)
-    print(f"MuJoCo cell on http://localhost:{args.port}  (Ctrl-C or close the window to stop)", flush=True)
-    print(f"  MoveIt: make ros-mujoco    task: make run URL=http://localhost:{args.port}", flush=True)
+    url = f"http://localhost:{args.port}"
+    print(f"MuJoCo cell on {url}  (Ctrl-C or close the window to stop)", flush=True)
+    print(f"  MoveIt: make ros-mujoco    task: make run URL={url}", flush=True)
     try:
         if args.headless:
             hw.loop()

@@ -44,8 +44,8 @@ from team_solution.hw_client import HardwareClient
 
 hw = HardwareClient("http://localhost:8081")
 hw.move_joints([0.4, -1.4, 1.5, -1.6, -1.57, 0.2], speed=0.3)  # takes its real time
-f = hw.rgbd()       # the D455's view: colour + depth (0 outside 0.4-6 m, as on the camera)
-hw.gripper("close") # suction on (tool output 0); "open": off
+f = hw.rgbd()  # the D455's view: colour + depth (0 outside 0.4-6 m, as on the camera)
+hw.gripper("close")  # suction on (tool output 0); "open": off
 ```
 
 ## What it does and doesn't do
