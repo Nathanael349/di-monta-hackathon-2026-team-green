@@ -43,7 +43,8 @@ def test_depth_at_ignores_missing_pixels():
     assert geometry.depth_at(depth, 0.001, 10, 10) == pytest.approx(0.7)
 
 
-def test_detect_and_locate():
+def test_detect_and_locate(monkeypatch, tmp_path):
+    monkeypatch.setattr(perception, "DEFAULT_WEIGHTS", tmp_path / "missing.pt")
     frame = small_frame()
     dets = perception.locate(perception.detect(frame), frame)
     assert len(dets) == 1 and 22 <= dets[0].u < 42 and 14 <= dets[0].v < 34
@@ -59,7 +60,8 @@ def test_trajectory_respects_limits_and_ends_at_goal():
     assert all(t1 > t0 for t0, t1 in zip(times, times[1:], strict=False))
 
 
-def test_task_runs_end_to_end_in_sim():
+def test_task_runs_end_to_end_in_sim(monkeypatch, tmp_path):
+    monkeypatch.setattr(perception, "DEFAULT_WEIGHTS", tmp_path / "missing.pt")
     hw = SimHardware()
     detections = task.run(hw)
     assert detections
@@ -90,3 +92,30 @@ def test_cartesian_trajectory_runs_in_sim():
     )
     assert hw.run_trajectory(t, q)["status"] == "arrived"
     assert np.allclose(hw.tcp_posture()[:3], postures[-1][:3], atol=1e-4)
+
+
+def test_detect_yolo_and_locate_knob_and_m6_bolt():
+    class FakeBoxes:
+        xyxy = np.array([[20.0, 14.0, 40.0, 34.0], [28.0, 20.0, 36.0, 28.0]])
+        conf = np.array([0.82, 0.94])
+        cls = np.array([0, 1])
+
+        def __len__(self) -> int:
+            return len(self.conf)
+
+    class FakeResult:
+        names = {0: "door_knob", 1: "m6_bolt"}
+        boxes = FakeBoxes()
+
+    class FakeYolo:
+        def predict(self, image, conf=0.25, imgsz=1280, verbose=False):
+            assert image.size == (64, 48)
+            return [FakeResult()]
+
+    frame = small_frame()
+    dets = perception.locate(perception.detect_yolo(frame, model=FakeYolo()), frame)
+    assert [d.label for d in dets] == ["m6_bolt", "door_knob"]
+    assert dets[0].u == 32 and dets[0].v == 24 and dets[0].bbox == (28, 20, 36, 28)
+    assert dets[0].point_cam is not None and dets[0].point_cam[2] == pytest.approx(0.5)
+    assert dets[0].point_base is not None
+    assert dets[1].u == 30 and dets[1].v == 24 and dets[1].bbox == (20, 14, 40, 34)

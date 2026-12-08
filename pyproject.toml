@@ -17,6 +17,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "ruff==0.16.1"]
+vision = ["ultralytics>=8.3"]
 
 [project.scripts]
 team-solution = "team_solution.__main__:main"
