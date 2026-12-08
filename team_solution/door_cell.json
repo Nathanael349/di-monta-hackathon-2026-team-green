@@ -1,0 +1,12 @@
+{
+  "source": "mujoco_cell.door_cell: the cell's CAD placed as in the master assembly",
+  "hinge": [0.086, -1.37, -0.695],
+  "door_rot": [[-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]],
+  "hinge_axis": [0.0, -1.0, 0.0],
+  "knob": [-0.539, -1.3325, 0.55],
+  "knob_rot": [[-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]],
+  "grab": [0.5025, 1.1, 0.114704],
+  "normal": [0.0, 0.0, 1.0],
+  "cup_length": 0.1236,
+  "pop_deg": 10.0
+}

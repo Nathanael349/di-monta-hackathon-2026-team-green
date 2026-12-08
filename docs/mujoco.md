@@ -42,18 +42,52 @@ the door's side, by 15° releases the latch, and the latch's spring pushes the d
 the cup grips the door when it comes within 1 cm of it; `"open"` lets go.
 `state()["door"]` gives the simulated truth: `deg`, `knob_deg`, `locked`, `gripped`.
 
+The task that opens it is `team_solution/door.py`, a client of the hardware server like
+`make run`:
+
 ```bash
-make mujoco-door                       # watch: turn the knob, grip the door, swing it to 80°
-make mujoco-door MUJOCO_ARGS="--rate 3"  # three times faster
+make mujoco-door                          # one window: the cell + the task, over HTTP
+make mujoco-door MUJOCO_ARGS="--rate 3"   # three times faster
+
+make mujoco                               # or as on the hardware PC: terminal 1, the cell
+make door URL=http://localhost:8081       # terminal 2, the task
 ```
 
-`mujoco_cell/door_demo.py` takes its targets from the model, not the camera, and moves only with
-the server's calls (`move_joints`, `move_path`, `gripper`). The cup meets the front edge of the
-knob's upper half, turned 30° away from the door (its body would hit the door's edge), and
-pushes 6 mm back, then backs off clear of the door's edge, which comes forward as the door
-pops. It grips the door where it stopped (`state()["door"]["deg"]`), square to the face, which curves top to bottom. After
-the swing, the arm folds in before it turns home: a straight joint move home goes through the
-open door.
+It moves the cup with the server's calls only (`move_joints`, `move_path`, `gripper`,
+`state`). Where the door and the knob are comes from `team_solution/door_cell.json`, in the
+robot's base frame: the hinge, the door's and the knob's frames, the grab point and the face
+normal there, the cup's length and how far the door pops. `make door-cell` measures them in the
+CAD; a test fails when the file and the model disagree. Nothing in the task reads the
+simulation.
+
+The cup meets the front edge of the knob's upper half, turned 30° away from the door (its body
+would hit the door's edge), and pushes 6 mm back. It then backs off clear of the door's edge,
+which comes forward as the door pops. It grips the door square to the face, then swings it
+with one waypoint per 2°. After the swing, the arm folds in before it turns home: a straight
+joint move home goes through the open door.
+
+### On the robot
+
+The robot gets the same commands. Two things differ:
+
+- **The door's state isn't measured.** The cell reports `state()["door"]`, so the task checks
+  that the latch released and the cup gripped, and grips the door where it stopped. The robot's
+  server has no `door`. The task then assumes the door popped `pop_deg` (10°) and plans it 2°
+  less open: the cup presses the free door back rather than stopping short of it. In the cell
+  the grip held with the door up to 6° more open than planned and missed with it 2° less open,
+  so 8° planned covers a real pop of about 7-14°. Measure the real pop, or the door's angle with
+  the camera, before relying on it.
+- **The cell file is the CAD, not the real cell.** Check it before contact, in your slot, with a
+  hand on the e-stop, and raise the speed only after each step ran as expected:
+
+```bash
+make door DOOR_ARGS="--dry-run --confirm --scale 0.1"   # 10 cm off the knob, 25 cm off the door
+make door DOOR_ARGS="--confirm --scale 0.1"             # then 0.5, then without --scale
+```
+
+`--confirm` asks before each stage. The cell's server must drive the ECBPi with `gripper("close")`
+and `"open"` (a tool output, type `digital_output`); on the template it is set up for the 2FG7.
+That configuration is the organisers' to change.
 
 In RViz: drag the goal, then **Plan** and **Execute** ([ros_docker.md](ros_docker.md)). In the
 MuJoCo window: left-drag rotates, right-drag pans, scroll zooms. Double-click the door, then
@@ -83,6 +117,8 @@ hw.gripper("close")  # suction on (tool output 0); "open": off
   is the simulated truth, so `geometry.camera_to_base` works directly.
 - **Suction grips the door only** (a ball joint at the cup's tip, no force limit): nothing else
   is picked up.
+- **Suction always grips** within 1 cm, whatever the seal. The real cup needs a flat, clean
+  spot and some time to reach vacuum.
 - **The latch and the knob are guesses:** the knob's travel (30°), spring and the 15° that
   release it; the latch's spring (60 N m/rad up to 10°) and the hinge friction (4 N m).
 - Not modelled: the cabinet's 4° lean, cables, other teams' points.

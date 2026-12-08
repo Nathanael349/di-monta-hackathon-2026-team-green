@@ -4,6 +4,11 @@ Newest first. One line per change that matters to a teammate or the jury.
 
 ## [Unreleased]
 
+- Door task as a hardware client: `team_solution/door.py` (`make door URL=...`) opens the door
+  with the server's calls only, from `team_solution/door_cell.json` (measured in the CAD by
+  `make door-cell`), on the MuJoCo cell and on the robot alike. `--dry-run`, `--confirm`,
+  `--scale` for the first runs on the robot.
+
 - MuJoCo cell: the door hangs on its CAD hinge edge and is latched until its knob is turned
   (top pushed back), then pops ajar; the suction cup grips it. `make mujoco-door` shows the arm unlatch the door and swing it open.
 

@@ -4,8 +4,10 @@ URL  ?= http://localhost:8080
 
 .PHONY: help install check lint format test run dry-run gui sim sim-dry-run update-hw hooks clean
 .PHONY: ros-setup ros-image ros-build ros-shell ros-up ros-down ros-test ros-sim ros-run ros-clean
-.PHONY: install-sim mujoco-model mujoco mujoco-headless mujoco-door ros-mujoco
+.PHONY: install-sim mujoco-model mujoco mujoco-headless mujoco-door ros-mujoco door door-cell
 
+# make door: DOOR_ARGS="--dry-run --confirm --scale 0.1"
+DOOR_ARGS ?=
 # own PC: SIM_ARGS="--replay data/cell_recordings --points data/points.yaml"
 SIM_ARGS ?=
 # The team template, from which the organisers hand out new versions of the hardware
@@ -36,6 +38,8 @@ help:
 	@echo "make mujoco         window + hardware server on $(MUJOCO_URL)"
 	@echo "make ros-mujoco     MoveIt + RViz driving it (second terminal)"
 	@echo "make mujoco-door    watch the arm unlatch the door and open it by suction"
+	@echo "make door URL=$(MUJOCO_URL)   the same task as a client, as on the robot (DOOR_ARGS=...)"
+	@echo "make door-cell      measure the door and knob in the CAD -> team_solution/door_cell.json"
 
 $(BIN)/python:
 	python3 -m venv $(VENV)
@@ -61,6 +65,10 @@ run:
 
 dry-run:
 	$(BIN)/python -m team_solution --url $(URL) --dry-run
+
+# the door task, against any hardware server: MuJoCo (URL=$(MUJOCO_URL)) or the robot (YOUR SLOT)
+door:
+	$(BIN)/python -m team_solution.door --url $(URL) $(DOOR_ARGS)
 
 gui:
 	python3 -m webbrowser -t "$(URL)"
@@ -155,6 +163,9 @@ mujoco-headless: data/ur20_mujoco/ur20.xml
 
 mujoco-door: data/ur20_mujoco/ur20.xml
 	PYTHONPATH= $(BIN)/python -m mujoco_cell.door_demo $(MUJOCO_ARGS)
+
+door-cell: data/ur20_mujoco/ur20.xml
+	PYTHONPATH= $(BIN)/python -m mujoco_cell.door_cell
 
 data/ur20_mujoco/ur20.xml:
 	$(MAKE) mujoco-model

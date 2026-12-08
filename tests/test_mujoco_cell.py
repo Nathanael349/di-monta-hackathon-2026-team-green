@@ -1,5 +1,6 @@
 """The MuJoCo cell: agrees with our kinematics and camera; obeys the server's rules."""
 
+import json
 import threading
 import time
 
@@ -163,20 +164,44 @@ def test_suction_grips_the_door_only_within_reach():
     assert not data.eq_active[model.equality("suction").id]
 
 
-def test_door_demo_pushes_the_knob_and_swings_the_door_open():
-    from mujoco_cell.door_demo import OPEN_DEG, open_door
+def test_door_cell_file_matches_the_model():
+    import mujoco
 
-    model, data = w.build()
-    hw = MujocoHardware(model, data)
+    from mujoco_cell.door_cell import measure
+    from team_solution.door import CELL_FILE, DoorCell
+
+    model, _ = w.build()
+    measured, filed = measure(model), json.loads(CELL_FILE.read_text())
+    for k, v in measured.items():  # `make door-cell` writes it anew
+        assert np.allclose(filed[k], v, atol=1e-5) if k != "source" else True, k
+    door = DoorCell.load()
+    data = mujoco.MjData(model)
+    for deg in (0, 10, 80):  # its hinge turns the door as the model's does
+        data.qpos[model.joint("door").qposadr[0]] = np.radians(deg)
+        mujoco.mj_kinematics(model, data)
+        p, r = door.door_frame(deg)
+        assert np.allclose(p, data.body("door").xpos)
+        assert np.allclose(r, data.body("door").xmat.reshape(3, 3))
+
+
+class _Robot(HardwareClient):
+    """The robot's server: it doesn't know the door."""
+
+    def state(self) -> dict:
+        s = super().state()
+        s.pop("door")
+        return s
+
+
+@pytest.mark.parametrize("measured", [True, False], ids=["door-measured", "door-unmeasured"])
+def test_door_task_pushes_the_knob_and_swings_the_door_open_over_http(cell, measured):
+    from team_solution.door import HOME, OPEN_DEG, DoorCell, open_door
+
+    hw, client = cell
     hw.rate = 6.0
-    stop = threading.Event()
-    loop = threading.Thread(target=hw.loop, kwargs={"until": stop}, daemon=True)
-    loop.start()
-    hw.running.wait(5)
-    try:
-        door = open_door(hw, log=lambda _: None)
-    finally:
-        stop.set()
-        loop.join(5)
+    if not measured:
+        client = _Robot(client.url, timeout=30)
+    open_door(client, DoorCell.load())
+    door = hw.door()
     assert abs(door["deg"] - OPEN_DEG) < 3 and not door["gripped"]
-    assert np.allclose(hw.joints(), w.HOME, atol=1e-6)
+    assert np.allclose(hw.joints(), HOME, atol=1e-6)

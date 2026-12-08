@@ -203,13 +203,13 @@ class MujocoHardware(SimHardware):
     def loop(self, viewer=None, until: threading.Event | None = None) -> None:
         """Main thread: play motions, step the door's physics, render frames, update the window."""
         m, d = self.model, self.data
-        steps = max(1, round(self.rate / FPS / m.opt.timestep))
         renderer = None
         self.running.set()
         try:
             while (viewer is None or viewer.is_running()) and not (until and until.is_set()):
                 t0 = time.monotonic()
                 self.tick()
+                steps = max(1, round(self.rate / FPS / m.opt.timestep))  # rate may change
                 with self.lock:
                     for _ in range(steps):  # the arm is kinematic: hold it, step the rest
                         d.qpos[self.arm], d.qvel[self.arm_dof] = self.q, 0
