@@ -5,7 +5,8 @@ and the cabinet with its door. Desk only.
 World frame = the robot controller's *Base* frame (m), the frame of ``hw.tcp_posture()``.
 Every value says where it comes from: TAPE (our tape measure), PHOTO, SHEET (datasheet),
 CALIB (our camera calibration, slot 8.12.) or GUESS (measure it).
-Not modelled: the cabinet's 4 deg lean, the door lock, cables.
+The table, the machine and its door are the CAD in ``models/`` (mm, y up), placed as in
+``di.monta_Master_Assembly.stl``. Not modelled: the cabinet's 4 deg lean, the door lock, cables.
 """
 
 from __future__ import annotations
@@ -17,24 +18,25 @@ import mujoco
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
+CAD = ROOT / "models"  # the organisers' CAD of the cell
 ARM_XML = ROOT / "data/ur20_mujoco/ur20.xml"  # `make mujoco-model`
 HAND_EYE = ROOT / "data/hand_eye.json"  # `make calib`, if present it replaces T_FLANGE_CAM
 
-# --- table and robot
-TABLE_W, TABLE_D, TABLE_H = 0.96, 0.51, 0.68  # TAPE
-BASE_TO_EDGE = 0.125  # PHOTO: base axis -> table edge facing the machine
-BASE_PLATE = 0.015  # GUESS: mounting plate under the base
-FLOOR = -(TABLE_H + BASE_PLATE)
+# --- table and robot. Assembly frame (mm): floor y = 0, the table's centre x = z = 0,
+# the machine in +z. The robot isn't in the assembly: its base is placed by tape and photo.
+TABLE_H, TABLE_D = 680.0, 510.0  # CAD
+BASE_TO_EDGE = 125.0  # PHOTO: base axis -> table edge facing the machine, middle of the long side
+BASE_PLATE = 15.0  # GUESS: mounting plate under the base
+FLOOR = -(TABLE_H + BASE_PLATE) / 1000
+# assembly -> world (m): x stays, the machine side +z becomes -y, y up becomes z
+R_WORLD_ASM = np.array([[1.0, 0, 0], [0, 0, -1], [0, 1, 0]])
+BASE_IN_ASM = np.array([0.0, TABLE_H + BASE_PLATE, TABLE_D / 2 - BASE_TO_EDGE])
 
-# --- machine: the cabinet stands in -y, its door faces the robot
-TABLE_TO_DOOR = 1.16  # TAPE: table edge -> front of the closed door
-HINGE_X = 0.17  # PHOTO, +-4 cm: hinge edge (left, seen from the robot)
-DOOR_W, DOOR_H, DOOR_Z = 0.605, 1.68, 0.235  # TAPE: width, height, bottom above the floor
-DOOR_T = 0.065  # TAPE: door depth
+# --- machine: body and door parts -> assembly, turned 180 deg about y to face the table
+R_ASM_MACHINE = np.diag([-1.0, 1, -1])
+MACHINE_IN_ASM = np.array([-216.5, 0.0, 1500.0])  # CAD: fits the assembly to ~2 mm
+HINGE = np.array([-302.5, 0.0, 114.7])  # CAD, door part: outer edge away from the handle
 DOOR_MASS = 25.0  # GUESS
-HANDLE_Z, HANDLE_H = 0.97, 0.08  # TAPE: handle from 97 cm above the door's bottom, 8 cm long
-HANDLE_REACH = 0.03  # GUESS: how far it stands off the door
-CABINET_DEPTH = 0.60  # GUESS
 
 # --- end effector: Schmalz ECBPi 12 24V-DC M12-8 (10.03.01.00314), on the flange axis
 FLANGE_PLATE = 0.010  # GUESS: adapter plate flange -> ECBPi
@@ -66,6 +68,17 @@ GREY, STEEL = [0.55, 0.55, 0.55, 1], [0.7, 0.72, 0.75, 1]
 DARK, WALL = [0.15, 0.16, 0.19, 1], [0.35, 0.36, 0.4, 1]
 
 
+def asm_to_world(rot: np.ndarray, pos: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """A pose in the assembly (rotation, mm) as a world pose (rotation, m)."""
+    return R_WORLD_ASM @ rot, R_WORLD_ASM @ (pos - BASE_IN_ASM) / 1000
+
+
+def quat(rot: np.ndarray) -> np.ndarray:
+    q = np.zeros(4)
+    mujoco.mju_mat2Quat(q, np.ascontiguousarray(rot).ravel())
+    return q
+
+
 def hand_eye() -> np.ndarray:
     """``T_flange_cam``: ``data/hand_eye.json`` if it exists, else the calibration above."""
     if HAND_EYE.exists():
@@ -75,9 +88,7 @@ def hand_eye() -> np.ndarray:
 
 def mujoco_camera_quat(r_cv: np.ndarray) -> np.ndarray:
     """MuJoCo cameras look along -z with y up: the OpenCV frame turned 180 deg about x."""
-    quat = np.zeros(4)
-    mujoco.mju_mat2Quat(quat, (r_cv @ np.diag([1.0, -1.0, -1.0])).ravel())
-    return quat
+    return quat(r_cv @ np.diag([1.0, -1.0, -1.0]))
 
 
 def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers=()):
@@ -96,50 +107,32 @@ def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers
     for body in spec.bodies:
         if body.name != "world":
             body.gravcomp = 1  # the arm is driven kinematically; no sagging between updates
-        for geom in body.geoms:
-            geom.rgba = [0.75, 0.77, 0.8, 1]
     box, cyl = mujoco.mjtGeom.mjGEOM_BOX, mujoco.mjtGeom.mjGEOM_CYLINDER
 
-    def slab(body, name, lo, hi, rgba, **more):
-        lo, hi = np.minimum(lo, hi), np.maximum(lo, hi)
-        return body.add_geom(
-            name=name, type=box, size=(hi - lo) / 2, pos=(hi + lo) / 2, rgba=rgba, **more
-        )
+    def cad(body, name, file, rot, pos, rgba, **more):
+        spec.add_mesh(name=name, file=str(CAD / f"di.monta_{file}.stl"), scale=[0.001] * 3)
+        return body.add_geom(name=name, type=mujoco.mjtGeom.mjGEOM_MESH, meshname=name,
+                             pos=pos, quat=quat(rot), rgba=rgba, **more)  # fmt: skip
 
     world = spec.worldbody
     world.add_light(pos=[0, -0.5, 2.0], dir=[0, -0.3, -1])
     world.add_geom(name="floor", type=mujoco.mjtGeom.mjGEOM_PLANE, size=[4, 4, 0.1],
                    pos=[0, 0, FLOOR], rgba=GREY)  # fmt: skip
+    # contacts use each part's convex hull: the table and the cabinet are solid blocks
+    cad(world, "table", "02-002-Robot_Mount_Table", *asm_to_world(np.eye(3), np.zeros(3)), STEEL)
+    plate = BASE_PLATE / 1000
+    world.add_geom(name="base_plate", type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.1, 0.1, plate / 2],
+                   pos=[0, 0, -plate / 2], rgba=STEEL)  # fmt: skip
+    r_machine, p_machine = asm_to_world(R_ASM_MACHINE, MACHINE_IN_ASM)
+    cad(world, "machine", "02-010_machine_body", r_machine, p_machine, WALL)
 
-    # table: the base in the middle of the long side, BASE_TO_EDGE from the machine-side edge
-    top, half, leg = -BASE_PLATE, TABLE_W / 2, 0.045
-    front, back = -BASE_TO_EDGE, TABLE_D - BASE_TO_EDGE
-    slab(world, "table_top", (-half, front, top - leg), (half, back, top), STEEL)
-    for i, (x, y) in enumerate([(x, y) for x in (-half, half - leg) for y in (front, back - leg)]):
-        slab(world, f"table_leg{i}", (x, y, FLOOR), (x + leg, y + leg, top - leg), STEEL)
-    slab(world, "base_plate", (-0.1, -0.1, top), (0.1, 0.1, 0), STEEL)
-
-    # cabinet: walls around the door opening, open at the front
-    y_door = -(BASE_TO_EDGE + TABLE_TO_DOOR)  # front face of the closed door
-    y_in, y_back = y_door - DOOR_T, y_door - DOOR_T - CABINET_DEPTH
-    x_lock, z0, z1 = HINGE_X - DOOR_W, FLOOR + DOOR_Z, FLOOR + DOOR_Z + DOOR_H
-    for name, lo, hi in (
-        ("cab_hinge_side", (HINGE_X, y_back, FLOOR), (HINGE_X + 0.02, y_in, z1 + 0.02)),
-        ("cab_lock_side", (x_lock - 0.02, y_back, FLOOR), (x_lock, y_in, z1 + 0.02)),
-        ("cab_back", (x_lock - 0.02, y_back - 0.02, FLOOR), (HINGE_X + 0.02, y_back, z1 + 0.02)),
-        ("cab_roof", (x_lock, y_back, z1), (HINGE_X, y_in, z1 + 0.02)),
-        ("cab_plinth", (x_lock, y_back, FLOOR), (HINGE_X, y_in, z0)),
-    ):
-        slab(world, name, lo, hi, WALL)
-
-    # door: hinged at its front hinge edge, opens towards the robot (0 = shut)
-    door = world.add_body(name="door", pos=[HINGE_X, y_door, 0])
-    door.add_joint(name="door", type=mujoco.mjtJoint.mjJNT_HINGE, axis=[0, 0, -1],
+    # door: hinged at its outer edge, opens towards the robot (0 = shut)
+    door = world.add_body(name="door", pos=p_machine + r_machine @ HINGE / 1000,
+                          quat=quat(r_machine))  # fmt: skip
+    door.add_joint(name="door", type=mujoco.mjtJoint.mjJNT_HINGE, axis=[0, -1, 0],
                    range=np.radians([0, 120]), limited=True, damping=5.0)  # fmt: skip
-    slab(door, "door_panel", (-DOOR_W, -DOOR_T, z0), (0, 0, z1), DARK, mass=DOOR_MASS)
-    hz = z0 + HANDLE_Z
-    lo, hi = (-DOOR_W + 0.015, 0, hz), (-DOOR_W + 0.04, HANDLE_REACH, hz + HANDLE_H)
-    slab(door, "door_handle", lo, hi, STEEL, mass=0.1)
+    cad(door, "door_panel", "02-010_machine_door", np.eye(3), -HINGE / 1000, DARK, mass=DOOR_MASS)
+    spec.add_exclude(bodyname1="world", bodyname2="door")  # it rests shut against the cabinet
 
     tool0 = spec.body("tool0")
     # Schmalz ECBPi with its suction cup, along the flange's z axis

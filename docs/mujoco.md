@@ -5,9 +5,9 @@ MoveIt drive it unchanged, at your desk, with no robot. Desk only.
 
 | In the world | Source |
 |---|---|
-| UR20 | ROS's `ur_description` (matches `geometry.fk` to 0.00 mm) |
-| table, 96 × 51 × 68 cm, robot in the middle of the long side | tape, photo |
-| cabinet with its door (60.5 × 168 cm, hinge on the left seen from the robot, handle on the lock side), 1.16 m in front of the table | tape, photo; cabinet depth and door mass are guesses |
+| UR20 | Universal Robots' CAD from ROS's `ur_description`: the textured visual meshes, and the collision meshes for contacts (kinematics match `geometry.fk` to 0.00 mm) |
+| table, machine and door (hinge on the left seen from the robot, handle on the right) | the organisers' CAD in `models/`, placed as in `di.monta_Master_Assembly.stl`; contacts use each part's convex hull |
+| robot base in the middle of the table's long side, 12.5 cm from the machine-side edge | photo (the robot isn't in the assembly); door mass is a guess |
 | Schmalz **ECBPi 12 24V-DC M12-8** on the flange: Ø 76 × 88.6 mm, 775 g, plus a suction cup | [datasheet](https://www.schmalz.com/en/10.03.01.00314); adapter plate and cup are guesses |
 | Intel RealSense **D455** on the wrist, placed by our hand-eye calibration, with the colour stream's intrinsics (1280 × 720, fx 647.2, fy 646.3, cx 643.7, cy 369.5) | calibration of 8.12.; `data/hand_eye.json` replaces it if present |
 

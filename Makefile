@@ -136,9 +136,10 @@ install-sim: $(BIN)/python
 
 UR_SHARE := /opt/ros/jazzy/share/ur_description
 mujoco-model: ros-image
-	mkdir -p data/ur20_mujoco
+	mkdir -p data/ur20_mujoco/visual
 	$(ROS_RUN) bash -c 'xacro $(UR_SHARE)/urdf/ur.urdf.xacro name:=ur20 ur_type:=ur20 \
-		> data/ur20_mujoco/ur20.urdf && cp $(UR_SHARE)/meshes/ur20/collision/*.stl data/ur20_mujoco/'
+		> data/ur20_mujoco/ur20.urdf && cp $(UR_SHARE)/meshes/ur20/collision/*.stl data/ur20_mujoco/ \
+		&& cp $(UR_SHARE)/meshes/ur20/visual/* data/ur20_mujoco/visual/'
 	PYTHONPATH= $(BIN)/python scripts/ur20_mujoco.py
 
 MUJOCO_PORT ?= 8081

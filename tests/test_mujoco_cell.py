@@ -33,6 +33,22 @@ def test_tcp_is_at_the_suction_cup():
     assert np.allclose(data.site("tcp").xpos, tip[:3], atol=1e-6)
 
 
+def test_cell_cad_sits_where_the_master_assembly_has_it():
+    trimesh = pytest.importorskip("trimesh")
+    from scipy.spatial import cKDTree
+
+    asm = trimesh.load(w.CAD / "di.monta_Master_Assembly.stl").vertices  # mm, y up
+    tree = cKDTree((asm - w.BASE_IN_ASM) @ w.R_WORLD_ASM.T / 1000)
+    model, data = w.build()
+    for name in ("table", "machine", "door_panel"):
+        g = model.geom(name)
+        mesh = model.mesh(g.dataid[0])
+        a, n = mesh.vertadr[0], mesh.vertnum[0]
+        v = model.mesh_vert[a : a + n] @ data.geom(name).xmat.reshape(3, 3).T + data.geom(name).xpos
+        assert np.median(tree.query(v)[0]) < 0.003, name
+    assert data.body("door").xpos[0] > 0  # hinge on the left, seen from the robot (it faces -y)
+
+
 def test_camera_projects_like_the_calibrated_d455():
     from scipy import ndimage
 
