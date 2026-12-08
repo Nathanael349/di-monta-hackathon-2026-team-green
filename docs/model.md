@@ -1,17 +1,26 @@
 # The cell model
 
-One model of the cell, used by two simulators:
+One model of the cell, simulated in MuJoCo:
 
 - `team_solution/cell_model.py`: the geometry (table, robot, machine, door, module, tool, camera).
   Every number is tagged TAPE (team's tape measure), PHOTO (read from photos), SHEET (datasheet)
   or GUESS.
 - `scripts/cell_sim.py`: MuJoCo, the whole job with physics (door, nut, module, fingers, stand).
-- `gazebo/`: the same cell in Gazebo with the UR20 under ros2_control, to drive by hand
-  (`gazebo/README.md`).
+- `scripts/latch_physics.py`, `module_physics.py`, `carry.py`, `fingers.py`, `latch_arm.py`:
+  single stages in more detail (`make latch` for the door and catch).
+
+Planning with MoveIt and RViz is separate: `make ros-sim` ([ros_docker.md](ros_docker.md)).
 
 Desk only. **Nothing here has been tried on the machine.**
 
-**Needs, once:** `make docker-build`, `make mujoco-model` (UR20 meshes into `data/ur20_mujoco/`)
+**Needs, once:**
+
+```bash
+make install-sim     # MuJoCo in the venv (the `sim` extra; never needed on the hardware PC)
+make mujoco-model    # UR20 into data/ur20_mujoco/: the ROS image (Docker) writes the URDF and
+                     # meshes, the venv converts them and checks them against geometry.fk
+```
+
 and the module scan at `data/docs/model.stl` from the team drive. `data/` is never committed, so
 without them the tests that need them are skipped.
 
@@ -20,8 +29,8 @@ without them the tests that need them are skipped.
 The door hangs on a hinge joint at its hinge edge, on the inner plate, left of the door as seen
 from the robot (lock on the right). The cabinet is static, so the door is hinged to the world.
 Closed it is shut; open it swings towards the robot. With the cabinet leaning 4 degrees to the lock
-side, gravity closes it (about 5 Nm with a 25 kg door). In Gazebo the opening is limited at 105
-degrees and a sprung wedge on an arm from the robot table holds it at 90.
+side, gravity closes it (about 5 Nm with a 25 kg door). A sprung catch on the floor holds it open at
+90 degrees (`scripts/latch_physics.py`).
 
 ## Checked against the tape measures and photos
 
@@ -39,7 +48,7 @@ degrees and a sprung wedge on an arm from the robot table holds it at 90.
 **Module depth.** `cell_model` scales the scan to 6.5 cm deep overall. The 6.5 cm was taped on a
 side rim, where the unscaled scan also reads 64 to 66 mm; overall the scan is 8.4 cm deep.
 `scripts/module_physics.py` (`SCAN_DEPTH`, `true_depth()`) builds the module at the scanned depth,
-and `cell_sim.py`, `carry.py` and `gazebo/` use that.
+and `cell_sim.py` and `carry.py` use that.
 
 ## What decides results and is not measured
 
@@ -61,10 +70,12 @@ and `cell_sim.py`, `carry.py` and `gazebo/` use that.
 
 ## Results so far (simulation)
 
-| step | MuJoCo (`cell_sim.py`) | Gazebo |
-|---|---|---|
-| door opened onto the catch | works (handle grip idealised) | works |
-| nut off: 4 deg to plumb | works, period 1.2 s | swings about plumb, nothing damps it |
-| removal fingers under the module | works | works |
-| module taken off by the fingers | **fails**: tips off | **fails**: unhooks, then topples sideways |
-| carry to a stand | fails | not tried |
+| step | MuJoCo (`cell_sim.py`) |
+|---|---|
+| door opened onto the catch | works (handle grip idealised) |
+| nut off: 4 deg to plumb | works, period 1.2 s |
+| removal fingers under the module | works |
+| module taken off by the fingers | **fails**: tips off (Gazebo, since removed, failed here too: unhooks, then topples sideways) |
+| carry to a stand | fails |
+
+`cell_sim.py` writes the stage results and the planned moves to `data/cell_sim_log.json`.

@@ -1,5 +1,3 @@
-# The images only need these; the repo itself is mounted when a container runs.
+# The image only needs this; the repo itself is mounted when the container runs.
 *
 !docker/entrypoint.sh
-!pyproject.toml
-!README.md

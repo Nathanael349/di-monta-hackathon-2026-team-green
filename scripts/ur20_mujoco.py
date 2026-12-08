@@ -1,10 +1,11 @@
 """
 Write data/ur20_mujoco/ur20.xml (MuJoCo) from the UR20 model of ROS's ur_description.
-Run inside the container: `make mujoco-model`. Arm only: no gripper, camera or actuators.
+
+`make mujoco-model` runs both steps: the ROS image (docs/ros_docker.md) writes ur20.urdf and the
+collision meshes into data/ur20_mujoco/, then this script converts them in the venv (`sim` extra).
+Arm only: no gripper, camera or actuators.
 """
 
-import shutil
-import subprocess
 from pathlib import Path
 
 import mujoco
@@ -12,15 +13,12 @@ import numpy as np
 
 from team_solution.geometry import fk_matrix
 
-SHARE = Path("/opt/ros/jazzy/share/ur_description")
 OUT = Path("data/ur20_mujoco")
 
-OUT.mkdir(parents=True, exist_ok=True)
-urdf = subprocess.check_output(
-    ["xacro", str(SHARE / "urdf/ur.urdf.xacro"), "name:=ur20", "ur_type:=ur20"], text=True
-)
-for mesh in (SHARE / "meshes/ur20/collision").glob("*.stl"):
-    shutil.copy(mesh, OUT / mesh.name)
+urdf_file = OUT / "ur20.urdf"
+if not urdf_file.exists():
+    raise SystemExit(f"no {urdf_file}: run `make mujoco-model` (needs Docker)")
+urdf = urdf_file.read_text()
 # plain file names: MuJoCo reads the STL collision meshes next to ur20.xml
 urdf = urdf.replace("package://ur_description/meshes/ur20/collision/", "")
 # The .dae visual meshes, which it cannot read, are discarded.

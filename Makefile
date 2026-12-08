@@ -4,7 +4,7 @@ URL  ?= http://localhost:8080
 
 .PHONY: help install check lint format test run dry-run gui sim sim-dry-run update-hw hooks clean
 .PHONY: ros-setup ros-image ros-build ros-shell ros-up ros-down ros-test ros-sim ros-run ros-clean
-.PHONY: docker-build docker-shell docker-moveit mujoco-model latch latch-view
+.PHONY: install-sim mujoco-model latch latch-view
 
 # own PC: SIM_ARGS="--replay data/cell_recordings --points data/points.yaml"
 SIM_ARGS ?=
@@ -30,10 +30,10 @@ help:
 	@echo "make ros-run    the same against the hardware server (URL=$(URL)): YOUR SLOT ONLY"
 	@echo "make ros-shell  shell in the container      make ros-build  colcon build"
 	@echo "make ros-test   colcon test                 make ros-setup  rebuild the image"
-	@echo "make docker-build   ROS 2 + MoveIt image (own PC, see docs/ros.md)"
-	@echo "make docker-shell   a shell in that image"
-	@echo "make docker-moveit  MoveIt + RViz with a pretend UR20"
-	@echo "make mujoco-model   UR20 for MuJoCo in data/ur20_mujoco/"
+	@echo ""
+	@echo "Cell simulation in MuJoCo, desk only (docs/model.md):"
+	@echo "make install-sim    add MuJoCo to the venv"
+	@echo "make mujoco-model   UR20 for MuJoCo in data/ur20_mujoco/ (uses the ROS image)"
 	@echo "make latch          door + floor catch physics (latch-view: watch one case)"
 
 $(BIN)/python:
@@ -130,31 +130,22 @@ ros-run: ros-build
 ros-clean:
 	rm -rf ros2_ws/build ros2_ws/install ros2_ws/log
 
-# ROS 2 + MoveIt in Docker, own PC only
-DOCKER_COMPOSE = HOST_UID=$$(id -u) HOST_GID=$$(id -g) \
-          RENDER_GID=$$(getent group render | cut -d: -f3) docker compose
-# let your own user's processes (the container) open windows
-XAUTH = -xhost +SI:localuser:$$(id -un) >/dev/null 2>&1
+# ---------------------------------------------------------------- MuJoCo, desk only
+install-sim: $(BIN)/python
+	$(BIN)/pip install -e ".[dev,sim]"
 
-docker-build:
-	$(DOCKER_COMPOSE) build
-
-docker-shell:
-	$(XAUTH)
-	$(DOCKER_COMPOSE) run --rm ros bash
-
-docker-moveit:
-	$(XAUTH)
-	$(DOCKER_COMPOSE) run --rm ros bash docker/moveit_sim.sh
-
-mujoco-model:
-	$(DOCKER_COMPOSE) run --rm ros python docker/ur20_mujoco.py
+UR_SHARE := /opt/ros/jazzy/share/ur_description
+mujoco-model: ros-image
+	mkdir -p data/ur20_mujoco
+	$(ROS_RUN) bash -c 'xacro $(UR_SHARE)/urdf/ur.urdf.xacro name:=ur20 ur_type:=ur20 \
+		> data/ur20_mujoco/ur20.urdf && cp $(UR_SHARE)/meshes/ur20/collision/*.stl data/ur20_mujoco/'
+	PYTHONPATH= $(BIN)/python scripts/ur20_mujoco.py
 
 latch:
-	$(BIN)/python scripts/latch_physics.py
+	PYTHONPATH= $(BIN)/python scripts/latch_physics.py
 
 latch-view:
-	$(BIN)/python scripts/latch_physics.py --view
+	PYTHONPATH= $(BIN)/python scripts/latch_physics.py --view
 
 clean:
 	rm -rf .pytest_cache .ruff_cache build *.egg-info
