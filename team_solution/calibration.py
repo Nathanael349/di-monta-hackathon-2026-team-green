@@ -101,11 +101,16 @@ def detect_board(color: np.ndarray, intrinsics: dict, board: Board, min_corners:
     return t, {"corners": n, "reproj_px": err}
 
 
+MIN_DEPTH = 0.5  # m, D455 depth minimum range (with margin)
+
+
 def depth_check(frame: dict, t_cam_board: np.ndarray, board: Board) -> float | None:
     """Depth image at the board centre minus the board pose's distance there (m), or None."""
     from team_solution.geometry import depth_at
 
     p = t_cam_board[:3, :3] @ board.center() + t_cam_board[:3, 3]
+    if p[2] < MIN_DEPTH:
+        return None  # the D455 measures no reliable depth this close
     i = frame["intrinsics"]
     u, v = i["fx"] * p[0] / p[2] + i["cx"], i["fy"] * p[1] / p[2] + i["cy"]
     if not (0 <= u < i["width"] and 0 <= v < i["height"]):
@@ -163,6 +168,7 @@ def solve_hand_eye(t_base_flange: list, t_cam_board: list, mount: str = "wrist")
         raise ValueError("no hand-eye method converged: views too similar?")
     best = min(results, key=lambda m: results[m][1] + results[m][2])  # mm + deg
     x, mm, deg = results[best]
+    err_mm, err_deg = _errors([ai @ x @ bi for ai, bi in zip(a, b, strict=True)])
     return {
         "extrinsics": x.tolist(),
         "mount": mount,
@@ -170,18 +176,26 @@ def solve_hand_eye(t_base_flange: list, t_cam_board: list, mount: str = "wrist")
         "views": len(b),
         "spread_mm": mm,
         "spread_deg": deg,
+        "rms_mm": float(np.sqrt(np.mean(err_mm**2))),
+        "rms_deg": float(np.sqrt(np.mean(err_deg**2))),
+        "errors": list(zip(err_mm.tolist(), err_deg.tolist(), strict=True)),
         "methods": {m: {"spread_mm": r[1], "spread_deg": r[2]} for m, r in results.items()},
     }
 
 
-def _spread(poses) -> tuple[float, float]:
-    """How much should-be-identical poses differ: max position (mm) and angle (deg) from mean."""
+def _errors(poses) -> tuple[np.ndarray, np.ndarray]:
+    """Per view: how far its should-be-identical pose is from the mean, in mm and deg."""
     p = np.array([t[:3, 3] for t in poses])
-    mean_p = p.mean(axis=0)
     u, _, vt = np.linalg.svd(sum(t[:3, :3] for t in poses))  # chordal mean rotation
     r_mean = u @ np.diag([1, 1, np.linalg.det(u @ vt)]) @ vt
-    deg = max(np.degrees(np.linalg.norm(matrix_to_rotvec(r_mean.T @ t[:3, :3]))) for t in poses)
-    return float(np.max(np.linalg.norm(p - mean_p, axis=1)) * 1000), float(deg)
+    deg = [np.degrees(np.linalg.norm(matrix_to_rotvec(r_mean.T @ t[:3, :3]))) for t in poses]
+    return np.linalg.norm(p - p.mean(axis=0), axis=1) * 1000, np.array(deg)
+
+
+def _spread(poses) -> tuple[float, float]:
+    """Max position (mm) and angle (deg) of should-be-identical poses from their mean."""
+    mm, deg = _errors(poses)
+    return float(mm.max()), float(deg.max())
 
 
 def compare(x: np.ndarray, y: np.ndarray) -> tuple[float, float]:
@@ -196,9 +210,14 @@ def compare(x: np.ndarray, y: np.ndarray) -> tuple[float, float]:
 # ---------------------------------------------------------------- views and files
 
 
-def solve_frames(frames: list[dict], board: Board) -> tuple[dict, list[dict]]:
-    """Detect the board in every frame, solve. Returns ``(result, per-frame report)``."""
-    poses_robot, poses_board, report = [], [], []
+def solve_frames(frames: list[dict], board: Board, reject: bool = True) -> tuple[dict, list[dict]]:
+    """
+    Detect the board in every frame, solve. Returns ``(result, per-frame report)``.
+
+    With ``reject``, drops the worst view while it is clearly worse than the others (blur,
+    captured while moving, glare), at most 30 % of the views, and solves again.
+    """
+    poses_robot, poses_board, names, report = [], [], [], []
     mounts = {f.get("camera_mount") or "wrist" for f in frames}
     if len(mounts) > 1:
         raise ValueError(f"frames from different camera mounts: {mounts}")
@@ -209,8 +228,28 @@ def solve_frames(frames: list[dict], board: Board) -> tuple[dict, list[dict]]:
             info["depth_minus_pose_mm"] = (d * 1000) if (d := depth_check(f, t, board)) else None
             poses_robot.append(posture_to_matrix(f["flange_posture"]))
             poses_board.append(t)
+            names.append(info["frame"])
         report.append(info)
-    result = solve_hand_eye(poses_robot, poses_board, mounts.pop())
+    mount = mounts.pop()
+    result = solve_hand_eye(poses_robot, poses_board, mount)
+    dropped = []
+    while reject and len(names) > max(8, 0.7 * (len(names) + len(dropped))):
+        err = np.array(result["errors"])
+        worst = int(
+            np.argmax(
+                err[:, 0] / max(np.median(err[:, 0]), 0.5)
+                + err[:, 1] / max(np.median(err[:, 1]), 0.05)
+            )
+        )
+        mm, deg = err[worst]
+        if mm <= max(2.0, 3 * np.median(err[:, 0])) and deg <= max(0.4, 3 * np.median(err[:, 1])):
+            break
+        dropped.append({"frame": names[worst], "mm": float(mm), "deg": float(deg)})
+        for lst in (poses_robot, poses_board, names):
+            del lst[worst]
+        result = solve_hand_eye(poses_robot, poses_board, mount)
+    result["dropped"] = dropped
+    result["used"] = names
     server = [f.get("extrinsics") for f in frames if f.get("extrinsics") is not None]
     if server:
         mm, deg = compare(server[0], result["extrinsics"])

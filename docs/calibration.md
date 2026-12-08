@@ -45,7 +45,12 @@ then `make calib-board` again.
 
 ### In the slot
 
-1. Tape the board flat on the table, roughly where the object will be.
+1. Tape the board flat, roughly where the object will be. For `make calib` (robot moves), the
+   **TCP must stay inside the server's workspace box** (z ≥ 0.05 m above the robot base,
+   `hw.info()["limits"]["workspace"]`). If the table is lower than that, put the board on a
+   stable box so the TCP stays above about 0.10 m. `make calib` checks this first and moves
+   nothing if the start pose is outside. With `make calib-manual` you move the robot with the
+   pendant, so the box doesn't apply.
 2. With the pendant or GUI, move the arm so the camera looks down at the board from **0.4–0.7 m**,
    with the board **centred** and fully in view (check the GUI's camera image). The D455 sees
    nothing closer than ~0.4 m.
@@ -68,6 +73,9 @@ then `make calib-board` again.
    vs the server's extrinsics: 2.1 mm, 0.20 deg         ← if the server has one
    GOOD
    ```
+   Views clearly worse than the rest (blur, captured while still moving, glare) are left out
+   and listed (`frame 07 left out: …`), at most 30 % of them. RMS is the typical error; spread
+   is the worst view.
    **Spread** is where the board ends up in the robot base frame, computed separately from each
    view. The board didn't move, so a good calibration puts it in the same place every time.
 5. **Check physically** (recommended): detect a board corner, compute its base-frame position
@@ -81,7 +89,8 @@ then `make calib-board` again.
 | What you see | Usual cause |
 |---|---|
 | large spread (mm and deg) | the board moved or bent, or views too similar: larger `--angle` / more manual tilts |
-| `depth and board pose differ by … mm` | measured sizes wrong (`--square`/`--marker`), or glare on the board |
+| `depth and board pose differ by … mm` | measured sizes wrong (`--square`/`--marker`), or glare on the board. Only checked from 0.5 m: the D455 has no reliable depth closer |
+| `START pose is outside the server's workspace` | the board is too low for automatic mode: raise it on a box, or use `make calib-manual` |
 | `board NOT found` | the board is partly outside the image, too far, or in glare |
 | large difference to the server, small spread | one of the two is wrong: do the physical check (step 5) |
 

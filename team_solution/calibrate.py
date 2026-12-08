@@ -130,22 +130,48 @@ def _capture(args, board: cal.Board) -> int:
         t_cam_board, _ = cal.detect_board(frames[0]["color"], frames[0]["intrinsics"], board)
         distance = float(np.linalg.norm(t_cam_board[:3, :3] @ board.center() + t_cam_board[:3, 3]))
         views = cal.pivot_views(start, distance, args.angle)[1:]
-        print(f"{len(views)} views around the board, {args.speed} m/s, straight lines")
+        box = hw.info().get("limits", {}).get("workspace")
+        if box and (why := _outside(start, box)):
+            print(f"The START pose is outside the server's workspace: {why}.")
+            print("The server refuses every move from here; the robot was not moved. Either")
+            z_min = box["z"][0] + 0.05
+            print(f"raise the board (e.g. on a stable box) so the TCP stays >= {z_min:.2f} m,")
+            print("or capture with `make calib-manual` (you move the robot with the pendant).")
+            return 1
+        ok = [v for v in views if not (box and _outside(v, box))]
+        if box and len(ok) < len(views):
+            print(f"{len(views) - len(ok)} views outside the workspace, skipped (not sent)")
+        print(f"{len(ok)} views around the board, {args.speed} m/s, straight lines")
+        moved = False
         try:
-            for i, view in enumerate(views, 1):
+            for i, view in enumerate(ok, 1):
                 try:
                     hw.move_posture(view, linear=True, speed=args.speed)
                 except HardwareError as err:
                     print(f"  view {i}: refused by the server, skipped: {err.detail}")
                     continue
-                grab(f"view {i}/{len(views)}")
+                moved = True
+                grab(f"view {i}/{len(ok)}")
         finally:
-            print("back to the start pose")
-            hw.move_posture(start, linear=True, speed=args.speed)
+            if moved:
+                print("back to the start pose")
+                try:
+                    hw.move_posture(start, linear=True, speed=args.speed)
+                except HardwareError as err:
+                    print(f"could NOT return to the start pose: {err.detail}. Move it by hand.")
     if len(frames) < 3:
         print(f"only {len(frames)} views with the board: need >= 3 (better 12+)")
         return 1
     return _solve(frames, board, args.out, truth=getattr(hw, "truth", None))
+
+
+def _outside(posture, box: dict) -> str | None:
+    """Why a TCP posture is outside the server's workspace box, or None."""
+    for i, axis in enumerate("xyz"):
+        lo, hi = box[axis]
+        if not lo <= posture[i] <= hi:
+            return f"TCP {axis} = {posture[i]:.3f} m, allowed [{lo}, {hi}] m"
+    return None
 
 
 def _save_frame(folder: Path, f: dict) -> None:
@@ -189,6 +215,9 @@ def _solve(frames: list[dict], board: cal.Board, out: Path, truth=None) -> int:
         f"board pose spread over all views: {result['spread_mm']:.1f} mm, "
         f"{result['spread_deg']:.2f} deg"
     )
+    print(f"  (RMS {result['rms_mm']:.1f} mm, {result['rms_deg']:.2f} deg)")
+    for d in result.get("dropped", []):
+        print(f"  frame {d['frame']} left out: {d['mm']:.1f} mm, {d['deg']:.2f} deg off (blur?)")
     if "vs_server" in result:
         d = result["vs_server"]
         print(f"vs the server's extrinsics: {d['mm']:.1f} mm, {d['deg']:.2f} deg")

@@ -83,3 +83,42 @@ def test_capture_in_sim_end_to_end(tmp_path, monkeypatch):
     run = next(p for p in tmp_path.iterdir() if p.is_dir())
     assert calibrate.main(["--out", str(out), "solve", str(run)]) == 0
     assert calibrate.main(["board"]) == 0 and (tmp_path / "board.png").exists()
+
+
+def test_bad_views_are_left_out():
+    start = [0.5, 0.1, 0.6, np.pi, 0, 0]
+    flange = [posture_to_matrix(v) for v in cal.pivot_views(start, 0.6)]
+    centre = posture_to_matrix([*-BOARD.center()[:2], 0.5, 0, 0, 0])
+    board_in_base = flange[0] @ X @ centre
+    cam_board = [np.linalg.inv(f @ X) @ board_in_base for f in flange]
+    frames = []
+    for i, (f, t) in enumerate(zip(flange, cam_board, strict=True)):
+        if i in (4, 9):  # e.g. captured while still moving: 1.5 deg, 8 mm off
+            t = posture_to_matrix([0.008, 0, 0, 0.026, 0, 0]) @ t
+        color, depth = cal.render_board(BOARD, INTR, t)
+        frames.append({"color": color, "depth": depth, "depth_scale": 0.001, "intrinsics": INTR,
+                       "flange_posture": cal.matrix_to_posture(f), "camera_mount": "wrist",
+                       "name": f"{i:02d}"})  # fmt: skip
+    result, _ = cal.solve_frames(frames, BOARD)
+    dropped = [d["frame"] for d in result["dropped"]]
+    assert dropped[:2] == ["04", "09"] and len(dropped) <= 0.3 * len(frames)
+    mm, deg = cal.compare(X, result["extrinsics"])
+    assert mm < 2.0 and deg < 0.3
+
+
+def test_auto_capture_refuses_start_outside_workspace(tmp_path, monkeypatch):
+    from team_solution.sim_hw import SimHardware
+
+    monkeypatch.setattr(calibrate, "OUT", tmp_path)
+    real_sim = calibrate._sim
+
+    def low_box(board):
+        hw = real_sim(board)
+        hw.lim["workspace"]["z"] = [1.5, 1.6]  # the start pose is below this
+        return hw
+
+    monkeypatch.setattr(calibrate, "_sim", low_box)
+    moves = []
+    monkeypatch.setattr(SimHardware, "move_posture", lambda self, *a, **k: moves.append(a))
+    assert calibrate.main(["--out", str(tmp_path / "he.json"), "capture", "--sim"]) == 1
+    assert moves == []
