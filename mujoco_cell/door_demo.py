@@ -1,6 +1,7 @@
 """
 Open the cabinet door in the MuJoCo cell, from the simulated truth (no camera): push the top of
-the knob in to release the latch, grip the door with the suction cup and swing it open.
+the knob back along the door's side (it turns about its stem) to release the latch, grip the
+door's front with the suction cup and swing it open.
 
     python -m mujoco_cell.door_demo          watch it in the window (`make mujoco-door`)
     python -m mujoco_cell.door_demo --headless
@@ -23,8 +24,10 @@ from team_solution.geometry import ik, matrix_to_posture
 
 SPEED, SLOW = 0.6, 0.15  # rad/s: free moves, moves in contact
 OPEN_DEG = 80.0
-KNOB_PUSH = 0.003  # m past the plate's face
+KNOB_PUSH = 0.006  # m the cup pushes the knob's top back
+KNOB_TILT = np.radians(30)  # the cup turned away from the door, which it would hit
 FOLD = [-2.0, 2.8, -0.8, -np.pi / 2, 0.0]  # joints 2-6: the arm within 0.4 m of its axis
+RAY_GROUPS = np.array([1, 0, 0, 0, 0, 0], np.uint8)  # the cell's CAD only
 GRAB = np.array([200.0, 1100.0])  # door part (mm): x towards the knob, y up; a flat spot
 
 
@@ -62,37 +65,40 @@ def plan(model) -> dict:
     """Joint waypoints for each stage, from the model's ground truth."""
     d = mujoco.MjData(model)
     mujoco.mj_kinematics(model, d)
-    # knob: its plate faces knob -x; the top half is +y from the pivot
     k_pos, k_rot = d.body("knob").xpos, d.body("knob").xmat.reshape(3, 3)
-    face = k_pos + k_rot @ [0.010, 0.026, 0]  # 10 mm plate, cup centred on the upper half
-    push = -k_rot[:, 0]  # into the plate
+    # knob frame: x out of the door's side, y up, z out of the front. The cup meets the front edge
+    # of the plate's upper half and pushes it back, along the door's side (tangentially)
+    face = k_pos + k_rot @ [0.005, 0.033, 0.0125]  # high: the lever is the cup's lowest point
+    push = -k_rot[:, 2]
+    axis = np.cos(KNOB_TILT) * push - np.sin(KNOB_TILT) * k_rot[:, 0]
     up = [0, 0, 1]
-    side = [0, -1, 0]  # the camera away from the door; the knob is at the edge of the reach
-    knob = [_pose(face - push * s, push, side) for s in (0.04, 0.003)]
-    knob.append(_pose(face + push * KNOB_PUSH, push, side))
-    # door: a point on its front face, found by casting a ray at it from the robot's side
+    side = [1, 0, 0]  # the camera on the far side from the door
+    knob = [_pose(face - axis * s, axis, side) for s in (0.10, 0.003)]  # approach, touch
+    knob.append(_pose(face + push * KNOB_PUSH, axis, side))
+    # door: a point on its front face and the face's normal there (the face curves top to
+    # bottom), from rays cast at the door from the robot's side; kept in the door's frame
     p0, r0 = _door_frame(model, 0)
-    hinge_part = w.HINGE / 1000
-    grab_door = np.r_[GRAB / 1000, w.HINGE[2] / 1000] - hinge_part  # door frame, on the face
-    target = p0 + r0 @ grab_door
-    geom = np.zeros(1, np.int32)
-    groups = np.array([1, 0, 0, 0, 0, 0], np.uint8)
-    normal = r0[:, 2]  # door part +z: out of the front
-    dist = mujoco.mj_ray(model, d, target + normal * 0.3, -normal, groups, 1, -1, geom)
-    assert model.geom(geom[0]).name == "door_panel", "the grab point isn't on the door's face"
-    grab_door += r0.T @ (normal * (0.3 - dist))  # onto the surface
-    swing = []
-    for deg in np.r_[np.arange(0, OPEN_DEG, 2.0), OPEN_DEG]:
-        p, r = _door_frame(model, deg)
-        n = r[:, 2]
-        swing.append(_pose(p + r @ grab_door + n * 0.002, -n, up))
-    p, r = _door_frame(model, 0)
-    approach = _pose(p + r @ grab_door + r[:, 2] * 0.12, -r[:, 2], up)
-    p, r = _door_frame(model, OPEN_DEG)
-    leave = _pose(p + r @ grab_door + r[:, 2] * 0.12, -r[:, 2], up)
-    clear = _pose(p + r @ grab_door + r[:, 2] * 0.4 + [0, 0.2, 0.2], -r[:, 2], up)  # door behind
+    hits = []
+    for dx, dy in ((0, 0), (0.01, 0), (0, 0.01)):
+        start = p0 + r0 @ (np.r_[GRAB / 1000 + [dx, dy], 0.4] - w.HINGE / 1000)
+        geom = np.zeros(1, np.int32)
+        dist = mujoco.mj_ray(model, d, start, -r0[:, 2], RAY_GROUPS, 1, -1, geom)
+        assert model.geom(geom[0]).name == "door_panel", "the grab point isn't on the door's face"
+        hits.append(r0.T @ (start - r0[:, 2] * dist - p0))
+    grab = hits[0]
+    normal = np.cross(hits[1] - grab, hits[2] - grab)
+    normal /= np.linalg.norm(normal)  # out of the front
 
-    seed = [0.87, -0.17, 0.13, -3.1, 0.7, 0.0]
+    def on_door(deg: float, off: float, shift=(0, 0, 0)) -> np.ndarray:
+        p, r = _door_frame(model, deg)
+        return _pose(p + r @ (grab + normal * off) + shift, -(r @ normal), up)
+
+    swing = [on_door(deg, 0.002) for deg in np.r_[np.arange(0, OPEN_DEG, 2.0), OPEN_DEG]]
+    approach = on_door(0, 0.12)
+    leave = on_door(OPEN_DEG, 0.12)
+    clear = on_door(OPEN_DEG, 0.4, (0, 0.2, 0.2))  # the open door behind it
+
+    seed = [0.77, -0.77, 1.38, -3.75, -0.25, 3.14]
     q_knob = _ik(knob, seed)
     q_swing = _ik([approach, *swing], q_knob[0])
     q_leave = _ik([leave, clear], q_swing[-1])
@@ -119,6 +125,7 @@ def open_door(hw, log=print) -> dict:
         raise RuntimeError("the cup didn't grip the door")
     log(f"swing it open to {OPEN_DEG:g} deg")
     hw.move_path(q["swing"][1:], speed=SLOW)
+    log(f"door: {hw.door()}, let go")
     hw.gripper("open")
     hw.move_path(q["leave"], speed=SLOW)
     log(f"door: {hw.door()}")

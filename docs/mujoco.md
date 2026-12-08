@@ -35,20 +35,23 @@ make run URL=http://localhost:8081   # or your task, as on the robot
 
 ## The door
 
-The door is latched. Pushing the **top of the knob** on its lock side in (4° of its rocker)
-releases it; once opened and shut again, it latches. With the vacuum on (`hw.gripper("close")`),
+The door hangs on its back edge at the cabinet's front frame, as in the CAD, and is latched. The
+knob on its lock side turns about its stem: pushing its **top back** towards the cabinet, along
+the door's side, by 15° releases the latch; once opened and shut again, it latches. With the vacuum on (`hw.gripper("close")`),
 the cup grips the door when it comes within 1 cm of it; `"open"` lets go.
 `state()["door"]` gives the simulated truth: `deg`, `knob_deg`, `locked`, `gripped`.
 
 ```bash
-make mujoco-door                       # watch: push the knob, grip the door, swing it to 80°
+make mujoco-door                       # watch: turn the knob, grip the door, swing it to 80°
 make mujoco-door MUJOCO_ARGS="--rate 3"  # three times faster
 ```
 
 `mujoco_cell/door_demo.py` takes its targets from the model, not the camera, and moves only with
-the server's calls (`move_joints`, `move_path`, `gripper`). The knob is at the edge of the
-UR20's reach (1.55 m), so the cup can approach it from 4 cm at most. After the swing, the arm
-folds in before it turns home: a straight joint move home goes through the open door.
+the server's calls (`move_joints`, `move_path`, `gripper`). The cup meets the front edge of the
+knob's upper half, turned 30° away from the door (its body would hit the door's edge), and
+pushes 6 mm back. On the door it grips square to the face, which curves top to bottom. After
+the swing, the arm folds in before it turns home: a straight joint move home goes through the
+open door.
 
 In RViz: drag the goal, then **Plan** and **Execute** ([ros_docker.md](ros_docker.md)). In the
 MuJoCo window: left-drag rotates, right-drag pans, scroll zooms. Double-click the door, then
@@ -78,6 +81,6 @@ hw.gripper("close")  # suction on (tool output 0); "open": off
   is the simulated truth, so `geometry.camera_to_base` works directly.
 - **Suction grips the door only** (a ball joint at the cup's tip, no force limit): nothing else
   is picked up.
-- **The latch and the knob are guesses:** its travel, spring and the 4° that release it. The door
+- **The latch and the knob are guesses:** its travel (30°), spring and the 15° that release it. The door
   doesn't pop open when it's released.
 - Not modelled: the cabinet's 4° lean, cables, other teams' points.

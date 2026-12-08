@@ -6,9 +6,9 @@ World frame = the robot controller's *Base* frame (m), the frame of ``hw.tcp_pos
 Every value says where it comes from: TAPE (our tape measure), PHOTO, SHEET (datasheet),
 CALIB (our camera calibration, slot 8.12.) or GUESS (measure it).
 The table, the machine and its door are the CAD in ``models/`` (mm, y up), placed as in
-``di.monta_Master_Assembly.stl``. The door is latched shut: pushing the top of the knob on its
-lock side in releases it (``Latch``), shutting it latches it again. ``suction`` grips the door
-with the cup. Not modelled: the cabinet's 4 deg lean, cables.
+``di.monta_Master_Assembly.stl``. The door is latched shut: turning the knob on its lock side,
+by pushing its top back, releases it (``Latch``); shutting it latches it again. ``suction``
+grips the door with the cup. Not modelled: the cabinet's 4 deg lean, cables.
 """
 
 from __future__ import annotations
@@ -37,12 +37,15 @@ BASE_IN_ASM = np.array([0.0, TABLE_H + BASE_PLATE, TABLE_D / 2 - BASE_TO_EDGE])
 # --- machine: body and door parts -> assembly, turned 180 deg about y to face the table
 R_ASM_MACHINE = np.diag([-1.0, 1, -1])
 MACHINE_IN_ASM = np.array([-216.5, 0.0, 1500.0])  # CAD: fits the assembly to ~2 mm
-HINGE = np.array([-302.5, 0.0, 114.7])  # CAD, door part: outer edge away from the knob
+HINGE = np.array([-302.5, 0.0, 0.0])  # CAD, door part: back edge away from the knob, at the
+# cabinet's front frame (both 605 mm wide, 235-1915 mm above the floor)
+DOOR_FRONT = 114.7  # CAD, door part z: its front face
 DOOR_MASS = 25.0  # GUESS
-# the knob: a rocker plate (80 x 25 mm) on a stem out of the door's lock-side edge, door part
+# the knob: a plate (80 high, 25 deep, 10 thick) on a stem out of the door's lock-side edge. It
+# turns about the stem: pushing its top back (towards the cabinet) releases the latch. Door part
 KNOB_PIVOT = np.array([322.5, 1245.0, 37.5])  # CAD: where the stem meets the plate
-KNOB_RANGE = np.radians([-3.0, 10.0])  # GUESS: + = top pushed in
-KNOB_UNLOCK = np.radians(4.0)  # GUESS: the top pushed in this far releases the latch
+KNOB_RANGE = np.radians([-2.0, 30.0])  # GUESS: + = top pushed back
+KNOB_UNLOCK = np.radians(15.0)  # GUESS: the top pushed back this far releases the latch
 KNOB_SPRING = 0.5  # GUESS: N m/rad back to rest
 SUCTION_REACH = 0.01  # GUESS: the vacuum grips a surface this close to the cup (m)
 
@@ -146,7 +149,7 @@ def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers
     cad(door, "door_panel", "", np.eye(3), -HINGE / 1000, DARK, mesh=panel, mass=DOOR_MASS)
     spec.add_exclude(bodyname1="world", bodyname2="door")  # it rests shut against the cabinet
     knob = door.add_body(name="knob", pos=(KNOB_PIVOT - HINGE) / 1000)
-    knob.add_joint(name="knob", type=mujoco.mjtJoint.mjJNT_HINGE, axis=[0, 0, 1], range=KNOB_RANGE,
+    knob.add_joint(name="knob", type=mujoco.mjtJoint.mjJNT_HINGE, axis=[-1, 0, 0], range=KNOB_RANGE,
                    limited=True, stiffness=KNOB_SPRING, damping=0.02, armature=1e-4)  # fmt: skip
     cad(knob, "knob", "", np.eye(3), np.zeros(3), STEEL, mesh=plate, mass=0.05)
     spec.add_exclude(bodyname1="world", bodyname2="knob")
@@ -200,7 +203,7 @@ def _door_and_knob():
     import trimesh
 
     mesh = trimesh.load(CAD / "di.monta_02-010_machine_door.stl")
-    on_plate = (mesh.vertices[mesh.faces][:, :, 0] > KNOB_PIVOT[0] - 0.1).all(axis=1)
+    on_plate = (mesh.vertices[mesh.faces][:, :, 0] > -HINGE[0] + 0.1).any(axis=1)  # and stem
     out = []
     for keep, origin in ((~on_plate, HINGE * 0), (on_plate, KNOB_PIVOT)):
         faces = mesh.faces[keep]
