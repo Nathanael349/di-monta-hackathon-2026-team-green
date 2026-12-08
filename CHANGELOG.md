@@ -4,6 +4,12 @@ Newest first. One line per change that matters to a teammate or the jury.
 
 ## [Unreleased]
 
+- Door task opens the door in one grip: the cup holds the door's free edge from the pop to the
+  latch (or 100°). The plan's stages are checked against the cell and the arm itself
+  (`make door-plan`, a test keeps 1.5 cm); this also replaced a fold-in pose that hit the arm.
+  The knob push turns the cup 50° off the door, 4.5 mm. The simulation uses the CAD's poses and
+  the true door angle; the camera (ICP) is for the robot only, behind `--perceive`.
+
 - Door task perceives: the cabinet's CAD fitted to the D455's depth (ICP, `team_solution/cabinet.py`),
   far and then close to the knob; the door's angle measured after the push and again before the
   cup grips its inside; the door swung about the detected hinge until it latches (Enter on the

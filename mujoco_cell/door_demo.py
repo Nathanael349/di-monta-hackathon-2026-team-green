@@ -4,8 +4,7 @@ Watch the arm open the door in the MuJoCo cell: starts the cell's hardware serve
 
     python -m mujoco_cell.door_demo                  (make mujoco-door)
     python -m mujoco_cell.door_demo --headless --rate 3
-    python -m mujoco_cell.door_demo --cabinet 0.05 -0.03 3 --depth-noise 0.004
-                                     the cabinet 5 cm, -3 cm and 3 deg off the CAD, noisy depth
+    python -m mujoco_cell.door_demo --latch-deg 90   the door latches at 90 deg (or press Enter)
 
 The same in two terminals, the way it goes on the hardware PC:
 
@@ -21,7 +20,7 @@ import sys
 import threading
 
 from mujoco_cell import world as w
-from mujoco_cell.server import PORT, MujocoHardware, add_cabinet_args, serve
+from mujoco_cell.server import PORT, MujocoHardware, serve
 from team_solution.door import MAX_OPEN, DoorCell, DoorError, Terminal, open_door, sim_latched
 from team_solution.hw_client import HardwareClient, HardwareError
 
@@ -33,11 +32,10 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--port", type=int, default=PORT)
     ap.add_argument("--latch-deg", type=float, default=MAX_OPEN,
                     help="the door latches at this true angle (or press Enter)")  # fmt: skip
-    add_cabinet_args(ap)
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
-    model, data = w.build(cabinet=w.cabinet_offset(*args.cabinet))
-    hw = MujocoHardware(model, data, depth_noise=args.depth_noise)
+    model, data = w.build()
+    hw = MujocoHardware(model, data)
     hw.rate = args.rate
     server = serve(hw, args.port)
     done = threading.Event()

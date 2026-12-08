@@ -43,68 +43,85 @@ the cup grips the door when it comes within 1 cm of it; `"open"` lets go.
 `state()["door"]` gives the simulated truth: `deg`, `knob_deg`, `locked`, `gripped`.
 
 The task that opens it is `team_solution/door.py`, a client of the hardware server like
-`make run`. It sees the cabinet with the D455 and moves with the server's calls only
-(`move_joints`, `move_path`, `gripper`, `rgbd`, `state`):
+`make run`. It moves with the server's calls only (`move_joints`, `move_path`, `gripper`,
+`state`):
 
 ```bash
 make mujoco-door                          # one window: the cell + the task, over HTTP
-make mujoco-door MUJOCO_ARGS="--cabinet 0.05 -0.03 3 --depth-noise 0.004 --latch-deg 90"
-                                          # cabinet 5 cm, -3 cm, 3° off the CAD; noisy depth;
-                                          # the door latches at 90°
+make mujoco-door MUJOCO_ARGS="--latch-deg 90"   # the door latches at 90° (or press Enter)
 make mujoco                               # or as on the hardware PC: terminal 1, the cell
 make door URL=http://localhost:8081       # terminal 2, the task
+make door-plan                            # how close each stage comes to the cell and itself
 ```
 
-1. **Detect the cabinet.** From a far view (about 1 m), the cabinet's CAD (`models/`, placed as
-   in `team_solution/door_cell.json`) is fitted to the depth by point-to-plane ICP. It starts
-   from 15 guesses (turned up to ±8°, 8 cm nearer or further) and keeps the best. Then, from
-   0.5 m off the knob, it is fitted again to the points around the knob. The D455 sees nothing
-   nearer than 0.4 m, so this is the last correction before contact. In the cell, with depth
-   noise of 4 mm at 1 m, it found the knob to within 1.5 mm and the turn to within 0.1° for a
-   cabinet moved 10-12 cm, or turned 4-8° and moved 5-10 cm; one moved 12 cm and turned 10°
-   it got wrong.
-2. **Push the knob.** The cup meets the front edge of the knob's upper half, turned 30° away
-   from the door (its body would hit the door's edge), and pushes 6 mm back. It then backs off
-   clear of the door's edge, which comes forward as the door pops.
-3. **Detect the door.** From the far view: the angle about the detected hinge at which the
-   door's CAD covers the most points. Under 2° means the latch didn't release: it stops.
-4. **Grip the front** square to its face, 1° less open than detected (the cup presses the free
-   door back rather than stopping short of it), and swing it along the arc about the hinge to
-   76°, one waypoint per 2°.
-5. **Grip the inside and swing it until it latches.** Past about 85° the front faces away from
-   the robot, and the forearm, reaching round the door's edge, hits it. So the cup lets go,
-   the arm folds in and pans round the door's free edge to 0.5 m off its inside. There the
-   camera measures the door's angle again. The cup grips the inside and swings the door on, 4°
-   per move, until `latched` says so or it reaches 100°. Then it lets go, backs off, folds in
-   and goes home.
+Where things are comes from `team_solution/door_cell.json`, the CAD's poses in the robot's base
+frame (`make door-cell` measures them; a test fails when the file and the model disagree). In
+the simulation that is all: no camera. How far the door popped is the simulation's truth.
 
-`state()["door"]` is the simulation's truth. The task logs it next to what it detected, and uses
-it in two places only, both marked *sim only*: whether the cup gripped (the ECBPi's signal
-isn't read yet), and `sim_latched`, which stands in for the floor latch's sensor. On the robot
-the door latches when you **press Enter** in the terminal; put your sensor's check in its place
-(`latched(hw)` in `open_door`). `make door-cell` measures `door_cell.json` in the CAD; a test fails
-when the file and the model disagree.
+1. **Push the knob.** The cup meets the front edge of the knob's upper half, turned 50° away
+   from the door, and pushes 4.5 mm back: the knob turns about 24° (it releases at 15°, stops
+   at 30°). The ECBPi is 76 mm across and the knob sticks out 25 mm, so the turn keeps its body
+   2 cm off the door's edge. Then it backs off clear of the edge, which comes forward as the
+   door pops.
+2. **Grip the door's free edge and swing it open in one go.** The cup goes square onto the
+   edge, 24 cm below the knob, and the arm swings it along the arc about the hinge, a waypoint
+   per 2°, asking `latched` every 4°, until it latches or reaches 100°. Then it lets go, backs
+   off, folds in and goes home.
+
+Why the edge: holding the front, no arm configuration follows the door to 100° (past about 85°
+the front faces away from the robot and the forearm, reaching round the door, hits it), and
+the wrist's D455 hits the forearm from about 50°. The edge turns towards the robot as the door
+opens. It is also forgiving: the edge is 11 cm deep and 1° moves it 1 cm across, so the cup
+lands on it even if the door isn't where the task thinks. In the cell, with the door popped
+9.4° and the task assuming anything from 3° to 15°, it gripped and opened the door; the door
+ended about as far off 100° as the guess was off. The catch: the cup pulls the door sideways
+to its axis, so the vacuum holds it by friction, not straight on.
+
+**The plan is checked.** `plan_push`, `plan_open` and `plan_leave` return the stages
+(waypoints, the door's angle at each, whether the cup may touch); `open_door` runs them and
+`mujoco_cell/door_plan.py` checks the same ones. It follows every stage as the server moves it
+(joint interpolation, a check every 0.05 rad) and measures the distance from every part of the
+arm, the ECBPi, the cup and the D455 to the door, knob, cabinet, table and floor, and between
+arm links that aren't neighbours. Only the cup may touch the knob or the door, and only where
+the stage says so. With the door popping 3-14° and latching at 90° or 100°:
+
+| stage | to the cell | to itself |
+|---|---|---|
+| to the knob | 9.3 cm | 3.3 cm |
+| push the knob, back off | 2.0 cm (ECBPi - door's edge) | 2.9 cm |
+| to the door's edge | 14.6 cm | 2.9 cm |
+| onto the edge, swing, off | 2.5 cm (ECBPi - door) | 4.2 cm |
+| fold in, home | 14.7 cm | 4.2 cm |
+
+A test keeps every stage 1.5 cm clear. The shapes are the parts' convex hulls, a little bigger
+than the parts. `python -m mujoco_cell.door_plan --search` reruns the search that chose the grip
+(edge heights, the cup's roll about its axis, arm configurations, each followed through the
+whole swing).
+
+`state()["door"]` is the simulation's truth. The task uses it in three places, marked *sim
+only*: how far the door popped, whether the cup gripped (the ECBPi's signal isn't read yet), and
+`sim_latched`, which stands in for the floor latch's sensor. On the robot the door latches when
+you **press Enter** in the terminal; put your sensor's check in its place (`latched(hw)` in
+`open_door`).
 
 ### On the robot
 
-The robot gets the same commands. Before contact, in your slot, with a hand on the e-stop, and
-raising the speed only after each step ran as expected:
+The robot gets the same commands. In your slot, with a hand on the e-stop, raising the speed
+only after each step ran as expected:
 
 ```bash
-make door DOOR_ARGS="--dry-run --confirm --scale 0.1"   # detect the cabinet only: logs how far
-                                                        # it is from the CAD
-make door DOOR_ARGS="--confirm --scale 0.1"             # then 0.5, then without --scale
+make door DOOR_ARGS="--confirm --scale 0.1"     # then 0.5, then without --scale
 ```
 
 `--confirm` asks before each stage (Enter = go). While the door opens, Enter = latched.
 
-- **Camera pose:** the frame's `extrinsics` if the server sends them, else our calibration in
-  `data/hand_eye.json`. A hand-eye error moves everything the camera sees by as much.
-- **The real depth is worse** than `--depth-noise`: edges, the black door, reflections. Look at
-  the logged rms and inlier share. In the cell the far fit has an rms of 2-3 mm with 30-50 %
-  inliers, and the knob fit about 1 mm with over 80 %.
-- **The search covers ±8° and about ±10 cm** from the CAD's placement. Further off, ICP can
-  settle on a wrong fit: check the logged correction in the dry run.
+- **Where the cabinet is:** the CAD's poses, unless you correct them. `--perceive` does that with
+  the D455 (`team_solution/perceive.py`, `cabinet.py`: the CAD fitted to the depth by ICP, from
+  far and then close to the knob) and measures how far the door popped;
+  `DOOR_ARGS="--perceive --dry-run --confirm --scale 0.1"` only looks and logs how far the
+  cabinet is from the CAD. Without it the door is assumed to pop 10° (`POP_DEG`); in the cell
+  the grip coped with the real pop 6° either side of that.
+- **The clearance is the CAD's:** 2 cm at the knob is little if the cabinet stands 2 cm off.
 - **The gripper:** the cell's server must drive the ECBPi with `gripper("close")` and `"open"`
   (a tool output, type `digital_output`); on the template it is set up for the 2FG7. That
   configuration is the organisers' to change.

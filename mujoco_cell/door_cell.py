@@ -20,38 +20,38 @@ from mujoco_cell import world as w
 from team_solution.door import CELL_FILE
 
 RAY_GROUPS = np.array([1, 0, 0, 0, 0, 0], np.uint8)  # the cell's CAD only
-GRAB = np.array([200.0, 1100.0])  # door part (mm): x towards the knob, y up; a flat spot
-INNER_GRAB = np.array([150.0, 1100.0])  # on the inside, for the door's last part of the swing
+EDGE_GRAB = np.array([0.605, 1.0, 0.057])  # door frame (m): on the free edge, mid-depth, 24 cm
+# below the knob; chosen by mujoco_cell.door_plan's search
 
 
-def _face(model, grab_mm, side: int, door_deg: float):
-    """Point and normal (door frame) of the door's face at ``grab_mm``: the front (``side`` 1) or
-    the inside (-1), from three rays cast at the door's mesh (the front curves top to bottom).
-    The normal points out of the face."""
+def _face(model, p_door, n_door):
+    """Point and normal (door frame) of the door's surface at ``p_door``, from three rays cast
+    along ``-n_door`` at the door's mesh, the door shut. The normal points out of the door."""
     d = mujoco.MjData(model)
-    d.qpos[model.joint("door").qposadr[0]] = np.radians(door_deg)
     mujoco.mj_kinematics(model, d)
     p0, r0 = d.body("door").xpos.copy(), d.body("door").xmat.reshape(3, 3).copy()
+    n_door = np.asarray(n_door, float)
+    t1 = np.cross(n_door, [0.0, 1.0, 0.0])
+    t1 = t1 / np.linalg.norm(t1) if np.linalg.norm(t1) > 0.1 else np.array([1.0, 0.0, 0.0])
     hits = []
-    for dx, dy in ((0, 0), (0.01, 0), (0, 0.01)):
-        start = p0 + r0 @ (np.r_[grab_mm / 1000 + [dx, dy], 0.0] - w.HINGE / 1000
-                           + [0, 0, 0.4 * side])  # fmt: skip
+    for o in (np.zeros(3), 0.01 * t1, 0.01 * np.cross(n_door, t1)):
+        start = p0 + r0 @ (p_door + o + 0.3 * n_door)
         geom = np.zeros(1, np.int32)
-        dist = mujoco.mj_ray(model, d, start, -side * r0[:, 2], RAY_GROUPS, 1, -1, geom)
+        dist = mujoco.mj_ray(model, d, start, -(r0 @ n_door), RAY_GROUPS, 1, -1, geom)
         assert model.geom(geom[0]).name == "door_panel", "the grab point isn't on the door"
-        hits.append(r0.T @ (start - side * r0[:, 2] * dist - p0))
-    normal = np.cross(hits[1] - hits[0], hits[2] - hits[0]) * side
+        hits.append(r0.T @ (start - (r0 @ n_door) * dist - p0))
+    normal = np.cross(hits[1] - hits[0], hits[2] - hits[0])
+    normal *= np.sign(normal @ n_door)
     return hits[0], normal / np.linalg.norm(normal)
 
 
 def measure(model) -> dict:
-    """The door shut: its frame and hinge axis, the knob's frame, the grab points on the front and
-    the inside and the face normals there."""
+    """The door shut: its frame and hinge axis, the knob's frame, the grab point on the door's
+    free edge and the edge's normal there."""
     d = mujoco.MjData(model)
     mujoco.mj_kinematics(model, d)
     p0, r0 = d.body("door").xpos.copy(), d.body("door").xmat.reshape(3, 3).copy()
-    grab, normal = _face(model, GRAB, 1, 0.0)
-    inner, inner_n = _face(model, INNER_GRAB, -1, 90.0)  # open: the cabinet behind it is clear
+    grab, normal = _face(model, EDGE_GRAB, [1.0, 0.0, 0.0])
 
     r_body, p_body = w.asm_to_world(w.R_ASM_MACHINE, w.MACHINE_IN_ASM)
 
@@ -67,8 +67,6 @@ def measure(model) -> dict:
         "knob_rot": r(d.body("knob").xmat.reshape(3, 3)),
         "grab": r(grab),
         "normal": r(normal),
-        "inner_grab": r(inner),
-        "inner_normal": r(inner_n),
         "cup_length": round(w.TCP_Z, 6),
         "cad": {  # the CAD in models/ (mm), placed: body -> base, door part -> door frame
             "body": "di.monta_02-010_machine_body.stl",

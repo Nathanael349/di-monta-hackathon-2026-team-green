@@ -207,13 +207,14 @@ def _render(model, data, joints, noise=0.0) -> dict:
 
 def test_icp_finds_the_moved_cabinet_and_the_doors_angle():
     from team_solution import cabinet
-    from team_solution.door import CELL_FILE, DOOR_CENTRE, FAR_VIEW, KNOB_SEED, DoorCell, _ik, _look
+    from team_solution.door import CELL_FILE, KNOB_SEED, DoorCell, _ik
+    from team_solution.perceive import FAR_VIEW, _look_at
 
     truth = w.cabinet_offset(0.08, -0.05, 4.0)
     model, data = w.build(door_deg=9, cabinet=truth)
     cell, cad, t_fc = DoorCell.load(), cabinet.CabinetCad.load(CELL_FILE), w.hand_eye()
-    target = cell.door_point(DOOR_CENTRE)  # where the CAD has it: 8 cm and 4 deg off
-    q = _ik([_look(target + FAR_VIEW, target, t_fc)], KNOB_SEED)[0]
+    target = cell.door_point(cabinet.DOOR_MIDDLE)  # where the CAD has it: 8 cm and 4 deg off
+    q = _ik([_look_at(target + FAR_VIEW, target, t_fc)], KNOB_SEED)[0]
     cloud = cabinet.depth_cloud(_render(model, data, q, noise=0.004))
     deg, _ = cabinet.fit_door_angle(cloud, cad, cell.moved(truth))
     assert abs(deg - 9) < 0.5
@@ -222,6 +223,16 @@ def test_icp_finds_the_moved_cabinet_and_the_doors_angle():
     err = np.linalg.norm(cell.moved(t).knob - cell.moved(truth).knob)
     turn = np.degrees(np.arccos((np.trace(t[:3, :3].T @ truth[:3, :3]) - 1) / 2))
     assert err < 0.005 and turn < 0.2, (err, turn)
+
+
+@pytest.mark.parametrize("pop, end", [(3, 90), (10, 100), (14, 100)])
+def test_door_plan_keeps_clear_of_the_cell_and_of_itself(pop, end):
+    """Every stage, followed as the server moves it; the cup alone may touch the knob and door."""
+    from mujoco_cell.door_plan import CLEAR, check
+
+    for name, best in check(pop_deg=pop, end_deg=end):
+        for kind, (dist, who) in best.items():
+            assert dist >= CLEAR, f"{name}: {dist * 100:.1f} cm to {kind}, {who}"
 
 
 class _Robot(HardwareClient):
@@ -234,12 +245,12 @@ class _Robot(HardwareClient):
 
 
 @pytest.mark.parametrize("robot", [False, True], ids=["sim-latch-at-90", "robot-no-door-state"])
-def test_door_task_finds_the_cabinet_pushes_the_knob_and_opens_the_door(robot):
-    """Over HTTP, the cabinet 5 cm and 3 deg from where the CAD has it, noisy depth."""
+def test_door_task_pushes_the_knob_and_opens_the_door_in_one_grip(robot):
+    """Over HTTP, from the CAD's poses: the door's angle is the truth, or assumed (robot)."""
     from team_solution.door import HOME, MAX_OPEN, DoorCell, open_door, sim_latched
 
-    model, data = w.build(cabinet=w.cabinet_offset(0.05, -0.03, 3.0))
-    hw = MujocoHardware(model, data, depth_noise=0.004)
+    model, data = w.build()
+    hw = MujocoHardware(model, data)
     hw.rate = 6.0
     stop = threading.Event()
     loop = threading.Thread(target=hw.loop, kwargs={"until": stop}, daemon=True)
@@ -247,18 +258,23 @@ def test_door_task_finds_the_cabinet_pushes_the_knob_and_opens_the_door(robot):
     hw.running.wait(5)
     server = serve(hw, port=0)
     url = f"http://127.0.0.1:{server.server_address[1]}"
+    grips = []
     try:
         client = (_Robot if robot else HardwareClient)(url, timeout=60)
+        gripper = client.gripper
+        client.gripper = lambda action, **k: grips.append(action) or gripper(action, **k)
         out = open_door(client, DoorCell.load(), latched=sim_latched(90.0))
     finally:
         server.shutdown()
         stop.set()
         loop.join(5)
     door = hw.door()
-    assert abs(out["pop_deg"] - 9.4) < 1  # the door popped about 9.4 deg
-    if robot:  # nothing says it latched: opened all the way
-        assert out["open_deg"] == MAX_OPEN and door["deg"] > MAX_OPEN - 2
+    assert grips == ["close", "open"]  # one grip
+    if robot:  # assumed to pop 10 deg; nothing says it latched: opened all the way
+        assert out["pop_deg"] == 10 and out["open_deg"] == MAX_OPEN
+        assert door["deg"] > MAX_OPEN - 2
     else:
-        assert 90 <= out["open_deg"] < 95 and abs(door["deg"] - out["open_deg"]) < 2
+        assert abs(out["pop_deg"] - 9.4) < 1
+        assert 89.5 <= door["deg"] < 95 and abs(door["deg"] - out["open_deg"]) < 2  # latched
     assert not door["gripped"]
     assert np.allclose(hw.joints(), HOME, atol=1e-6)

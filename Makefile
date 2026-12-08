@@ -4,9 +4,9 @@ URL  ?= http://localhost:8080
 
 .PHONY: help install check lint format test run dry-run gui sim sim-dry-run update-hw hooks clean
 .PHONY: ros-setup ros-image ros-build ros-shell ros-up ros-down ros-test ros-sim ros-run ros-clean
-.PHONY: install-sim mujoco-model mujoco mujoco-headless mujoco-door ros-mujoco door door-cell
+.PHONY: install-sim mujoco-model mujoco mujoco-headless mujoco-door ros-mujoco door door-cell door-plan
 
-# make door: DOOR_ARGS="--dry-run --confirm --scale 0.1" (detect only, ask before each stage)
+# make door: DOOR_ARGS="--confirm --scale 0.1" (ask before each stage, 10 % speed)
 DOOR_ARGS ?=
 # own PC: SIM_ARGS="--replay data/cell_recordings --points data/points.yaml"
 SIM_ARGS ?=
@@ -37,9 +37,10 @@ help:
 	@echo "make install-sim    add MuJoCo to the venv     make mujoco-model  UR20 for it (Docker, once)"
 	@echo "make mujoco         window + hardware server on $(MUJOCO_URL)"
 	@echo "make ros-mujoco     MoveIt + RViz driving it (second terminal)"
-	@echo "make mujoco-door    watch the arm find the cabinet, push the knob, open the door by suction"
+	@echo "make mujoco-door    watch the arm push the knob and open the door by suction"
 	@echo "make door URL=$(MUJOCO_URL)   the same task as a client, as on the robot (DOOR_ARGS=...)"
 	@echo "make door-cell      measure the door and knob in the CAD -> team_solution/door_cell.json"
+	@echo "make door-plan      how close each stage of the door task comes to the cell and itself"
 
 $(BIN)/python:
 	python3 -m venv $(VENV)
@@ -166,6 +167,9 @@ mujoco-door: data/ur20_mujoco/ur20.xml
 
 door-cell: data/ur20_mujoco/ur20.xml
 	PYTHONPATH= $(BIN)/python -m mujoco_cell.door_cell
+
+door-plan: data/ur20_mujoco/ur20.xml
+	PYTHONPATH= $(BIN)/python -m mujoco_cell.door_plan $(DOOR_PLAN_ARGS)
 
 data/ur20_mujoco/ur20.xml:
 	$(MAKE) mujoco-model
