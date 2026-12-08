@@ -9,9 +9,11 @@ Anything that talks to the hardware server talks to this instead, unchanged:
 ``HardwareClient("http://localhost:8081")``, ``make run URL=http://localhost:8081``, and MoveIt
 through ``make ros-mujoco``. Checks and refusals are SimHardware's, the same as the server's.
 Motions take their real time and are shown in the window; ``hw.rgbd()`` renders the D455.
-Suction: ``hw.gripper("close")`` switches the vacuum on (tool output 0), ``"open"`` off. With
-the vacuum on, the cup grips the door when it comes within reach of it. The door is latched
-until the top of its knob is pushed in. ``state()["door"]`` is the simulated truth.
+``--cabinet DX DY YAW`` moves the cabinet away from where the CAD (and ``door_cell.json``) has
+it, for perception to find; ``--depth-noise`` adds noise to the depth. Suction:
+``hw.gripper("close")`` switches the vacuum on (tool output 0), ``"open"`` off. With the vacuum
+on, the cup grips the door when it comes within reach of it. The door is latched until the top
+of its knob is pushed in. ``state()["door"]`` is the simulated truth.
 """
 
 from __future__ import annotations
@@ -39,7 +41,7 @@ FPS = 60
 class MujocoHardware(SimHardware):
     """SimHardware whose motions play out in a MuJoCo world (``loop`` must be running)."""
 
-    def __init__(self, model, data, t_flange_cam=None, points=None) -> None:
+    def __init__(self, model, data, t_flange_cam=None, points=None, depth_noise=0.0) -> None:
         config = {
             "gripper": {
                 "enabled": True,
@@ -69,6 +71,8 @@ class MujocoHardware(SimHardware):
         self.latch = w.Latch(model)
         self.rate = 1.0  # simulated seconds per real second (tests run faster)
         self.vacuum = False
+        self.depth_noise = depth_noise  # m at 1 m, growing with the distance squared (D455-like)
+        self._rng = np.random.default_rng()
         self.data.qpos[self.arm] = self.q
         mujoco.mj_forward(model, data)
 
@@ -184,6 +188,8 @@ class MujocoHardware(SimHardware):
         self._renders.put(reply)
         color, depth = reply.get(timeout=10)
         lo, hi = w.DEPTH_RANGE
+        if self.depth_noise:
+            depth = depth + self._rng.normal(0.0, 1.0, depth.shape) * self.depth_noise * depth**2
         depth_mm = np.where((depth > lo) & (depth < hi), depth * 1000, 0).astype(np.uint16)
         return {
             "color": color,
@@ -333,6 +339,14 @@ def serve(hw: MujocoHardware, port: int = PORT) -> ThreadingHTTPServer:
     return server
 
 
+def add_cabinet_args(ap: argparse.ArgumentParser) -> None:
+    ap.add_argument("--cabinet", nargs=3, type=float, default=[0.0, 0.0, 0.0],
+                    metavar=("DX", "DY", "YAW"),
+                    help="move the cabinet from where the CAD has it: m, m, deg")  # fmt: skip
+    ap.add_argument("--depth-noise", type=float, default=0.0,
+                    help="depth noise, m at 1 m (grows with distance squared)")  # fmt: skip
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="mujoco_cell", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)  # fmt: skip
@@ -340,10 +354,11 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--door", type=float, default=0.0, help="door angle at the start, deg")
     ap.add_argument("--points", help="taught points (.json/.yaml), for hw.go_to_point")
     ap.add_argument("--headless", action="store_true", help="no window")
+    add_cabinet_args(ap)
     args = ap.parse_args(argv)
 
-    model, data = w.build(door_deg=args.door)
-    hw = MujocoHardware(model, data, points=args.points)
+    model, data = w.build(door_deg=args.door, cabinet=w.cabinet_offset(*args.cabinet))
+    hw = MujocoHardware(model, data, points=args.points, depth_noise=args.depth_noise)
     server = serve(hw, args.port)
     url = f"http://localhost:{args.port}"
     print(f"MuJoCo cell on {url}  (Ctrl-C or close the window to stop)", flush=True)

@@ -6,7 +6,7 @@ URL  ?= http://localhost:8080
 .PHONY: ros-setup ros-image ros-build ros-shell ros-up ros-down ros-test ros-sim ros-run ros-clean
 .PHONY: install-sim mujoco-model mujoco mujoco-headless mujoco-door ros-mujoco door door-cell
 
-# make door: DOOR_ARGS="--dry-run --confirm --scale 0.1"
+# make door: DOOR_ARGS="--dry-run --confirm --scale 0.1" (detect only, ask before each stage)
 DOOR_ARGS ?=
 # own PC: SIM_ARGS="--replay data/cell_recordings --points data/points.yaml"
 SIM_ARGS ?=
@@ -37,7 +37,7 @@ help:
 	@echo "make install-sim    add MuJoCo to the venv     make mujoco-model  UR20 for it (Docker, once)"
 	@echo "make mujoco         window + hardware server on $(MUJOCO_URL)"
 	@echo "make ros-mujoco     MoveIt + RViz driving it (second terminal)"
-	@echo "make mujoco-door    watch the arm unlatch the door and open it by suction"
+	@echo "make mujoco-door    watch the arm find the cabinet, push the knob, open the door by suction"
 	@echo "make door URL=$(MUJOCO_URL)   the same task as a client, as on the robot (DOOR_ARGS=...)"
 	@echo "make door-cell      measure the door and knob in the CAD -> team_solution/door_cell.json"
 

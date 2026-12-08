@@ -172,8 +172,10 @@ def test_door_cell_file_matches_the_model():
 
     model, _ = w.build()
     measured, filed = measure(model), json.loads(CELL_FILE.read_text())
+    measured.update(measured.pop("cad"))
+    filed.update(filed.pop("cad"))
     for k, v in measured.items():  # `make door-cell` writes it anew
-        assert np.allclose(filed[k], v, atol=1e-5) if k != "source" else True, k
+        assert filed[k] == v if isinstance(v, str) else np.allclose(filed[k], v, atol=1e-5), k
     door = DoorCell.load()
     data = mujoco.MjData(model)
     for deg in (0, 10, 80):  # its hinge turns the door as the model's does
@@ -182,6 +184,44 @@ def test_door_cell_file_matches_the_model():
         p, r = door.door_frame(deg)
         assert np.allclose(p, data.body("door").xpos)
         assert np.allclose(r, data.body("door").xmat.reshape(3, 3))
+
+
+def _render(model, data, joints, noise=0.0) -> dict:
+    """What hw.rgbd() returns, from ``joints``, without the server."""
+    import mujoco
+
+    from team_solution.geometry import fk
+
+    data.qpos[w.arm_qpos_index(model)] = joints
+    mujoco.mj_forward(model, data)
+    with mujoco.Renderer(model, w.INTRINSICS["height"], w.INTRINSICS["width"]) as r:
+        r.enable_depth_rendering()
+        r.update_scene(data, "d455")
+        z = r.render().copy()
+    z += np.random.default_rng(0).normal(0, 1, z.shape) * noise * z**2
+    depth = np.where((z > 0.4) & (z < 6), z * 1000, 0).astype(np.uint16)
+    return {"depth": depth, "depth_scale": 0.001, "intrinsics": w.INTRINSICS,
+            "camera_mount": "wrist", "extrinsics": w.hand_eye().tolist(),
+            "flange_posture": fk(joints)}  # fmt: skip
+
+
+def test_icp_finds_the_moved_cabinet_and_the_doors_angle():
+    from team_solution import cabinet
+    from team_solution.door import CELL_FILE, DOOR_CENTRE, FAR_VIEW, KNOB_SEED, DoorCell, _ik, _look
+
+    truth = w.cabinet_offset(0.08, -0.05, 4.0)
+    model, data = w.build(door_deg=9, cabinet=truth)
+    cell, cad, t_fc = DoorCell.load(), cabinet.CabinetCad.load(CELL_FILE), w.hand_eye()
+    target = cell.door_point(DOOR_CENTRE)  # where the CAD has it: 8 cm and 4 deg off
+    q = _ik([_look(target + FAR_VIEW, target, t_fc)], KNOB_SEED)[0]
+    cloud = cabinet.depth_cloud(_render(model, data, q, noise=0.004))
+    deg, _ = cabinet.fit_door_angle(cloud, cad, cell.moved(truth))
+    assert abs(deg - 9) < 0.5
+    data.qpos[model.joint("door").qposadr[0]] = 0
+    t, _, _ = cabinet.fit_cabinet(cabinet.depth_cloud(_render(model, data, q, 0.004)), cad, cell)
+    err = np.linalg.norm(cell.moved(t).knob - cell.moved(truth).knob)
+    turn = np.degrees(np.arccos((np.trace(t[:3, :3].T @ truth[:3, :3]) - 1) / 2))
+    assert err < 0.005 and turn < 0.2, (err, turn)
 
 
 class _Robot(HardwareClient):
@@ -193,15 +233,32 @@ class _Robot(HardwareClient):
         return s
 
 
-@pytest.mark.parametrize("measured", [True, False], ids=["door-measured", "door-unmeasured"])
-def test_door_task_pushes_the_knob_and_swings_the_door_open_over_http(cell, measured):
-    from team_solution.door import HOME, OPEN_DEG, DoorCell, open_door
+@pytest.mark.parametrize("robot", [False, True], ids=["sim-latch-at-90", "robot-no-door-state"])
+def test_door_task_finds_the_cabinet_pushes_the_knob_and_opens_the_door(robot):
+    """Over HTTP, the cabinet 5 cm and 3 deg from where the CAD has it, noisy depth."""
+    from team_solution.door import HOME, MAX_OPEN, DoorCell, open_door, sim_latched
 
-    hw, client = cell
+    model, data = w.build(cabinet=w.cabinet_offset(0.05, -0.03, 3.0))
+    hw = MujocoHardware(model, data, depth_noise=0.004)
     hw.rate = 6.0
-    if not measured:
-        client = _Robot(client.url, timeout=30)
-    open_door(client, DoorCell.load())
+    stop = threading.Event()
+    loop = threading.Thread(target=hw.loop, kwargs={"until": stop}, daemon=True)
+    loop.start()
+    hw.running.wait(5)
+    server = serve(hw, port=0)
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        client = (_Robot if robot else HardwareClient)(url, timeout=60)
+        out = open_door(client, DoorCell.load(), latched=sim_latched(90.0))
+    finally:
+        server.shutdown()
+        stop.set()
+        loop.join(5)
     door = hw.door()
-    assert abs(door["deg"] - OPEN_DEG) < 3 and not door["gripped"]
+    assert abs(out["pop_deg"] - 9.4) < 1  # the door popped about 9.4 deg
+    if robot:  # nothing says it latched: opened all the way
+        assert out["open_deg"] == MAX_OPEN and door["deg"] > MAX_OPEN - 2
+    else:
+        assert 90 <= out["open_deg"] < 95 and abs(door["deg"] - out["open_deg"]) < 2
+    assert not door["gripped"]
     assert np.allclose(hw.joints(), HOME, atol=1e-6)

@@ -4,6 +4,12 @@ Newest first. One line per change that matters to a teammate or the jury.
 
 ## [Unreleased]
 
+- Door task perceives: the cabinet's CAD fitted to the D455's depth (ICP, `team_solution/cabinet.py`),
+  far and then close to the knob; the door's angle measured after the push and again before the
+  cup grips its inside; the door swung about the detected hinge until it latches (Enter on the
+  robot, the true angle in MuJoCo) or reaches 100°. MuJoCo: `--cabinet DX DY YAW` moves the
+  cabinet off the CAD, `--depth-noise` adds noise. scipy is now a dependency.
+
 - Door task as a hardware client: `team_solution/door.py` (`make door URL=...`) opens the door
   with the server's calls only, from `team_solution/door_cell.json` (measured in the CAD by
   `make door-cell`), on the MuJoCo cell and on the robot alike. `--dry-run`, `--confirm`,

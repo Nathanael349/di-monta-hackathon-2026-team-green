@@ -105,10 +105,24 @@ def mujoco_camera_quat(r_cv: np.ndarray) -> np.ndarray:
     return quat(r_cv @ np.diag([1.0, -1.0, -1.0]))
 
 
-def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers=()):
+def cabinet_offset(dx: float = 0.0, dy: float = 0.0, yaw_deg: float = 0.0) -> np.ndarray:
+    """4x4: the cabinet moved ``dx``, ``dy`` (m) and turned ``yaw_deg`` about the vertical
+    through its door's front centre: where it stands differs from the CAD (perception tests)."""
+    r_m, p_m = asm_to_world(R_ASM_MACHINE, MACHINE_IN_ASM)
+    c = p_m + r_m @ np.array([0.0, 1075.0, DOOR_FRONT]) / 1000
+    a = np.radians(yaw_deg)
+    t = np.eye(4)
+    t[:3, :3] = [[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]]
+    t[:3, 3] = c + [dx, dy, 0] - t[:3, :3] @ c
+    return t
+
+
+def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers=(),
+          cabinet: np.ndarray | None = None):  # fmt: skip
     """
     Compiled ``(model, data)`` with the arm at home and the door at ``door_deg``.
     ``markers``: world points to show as small red spheres (checks, debugging).
+    ``cabinet``: 4x4 that moves the cabinet from where the CAD has it (``cabinet_offset``).
     """
     if not ARM_XML.exists():
         raise FileNotFoundError(f"no {ARM_XML.relative_to(ROOT)}: run `make mujoco-model`")
@@ -141,6 +155,9 @@ def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers
     world.add_geom(name="base_plate", type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.1, 0.1, plate / 2],
                    pos=[0, 0, -plate / 2], rgba=STEEL)  # fmt: skip
     r_machine, p_machine = asm_to_world(R_ASM_MACHINE, MACHINE_IN_ASM)
+    if cabinet is not None:
+        r_machine = cabinet[:3, :3] @ r_machine
+        p_machine = cabinet[:3, :3] @ p_machine + cabinet[:3, 3]
     cad(world, "machine", "02-010_machine_body", r_machine, p_machine, WALL)
 
     # door: hinged at its outer edge, opens towards the robot (0 = shut)
@@ -259,7 +276,7 @@ def suction(model, data, on: bool) -> bool:
     if data.eq_active[eq]:
         return True
     tip, axis = data.site("tcp").xpos, data.site("tcp").xmat.reshape(3, 3)[:, 2]
-    back = 0.005  # from inside the cup, in case it is pressed in a little
+    back = CUP_L  # from the cup's base: a cup pressed onto the door (a few mm in) grips too
     geom = np.zeros(1, np.int32)
     groups = np.array([1, 0, 0, 0, 0, 0], np.uint8)  # the cell's CAD, not the arm's meshes
     cup = model.body("tool0").id
