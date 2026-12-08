@@ -5,7 +5,7 @@ Newest first. One line per change that matters to a teammate or the jury.
 ## [Unreleased]
 
 - MuJoCo cell: the door hangs on its CAD hinge edge and is latched until its knob is turned
-  (top pushed back), and the suction cup grips it. `make mujoco-door` shows the arm unlatch the door and swing it open.
+  (top pushed back), then pops ajar; the suction cup grips it. `make mujoco-door` shows the arm unlatch the door and swing it open.
 
 - The cell in MuJoCo (desk only), from CAD: the UR20 (`ur_description`), the table, machine
   and door (`models/`), Schmalz ECBPi suction gripper, D455 with our calibration. It answers

@@ -61,8 +61,8 @@ def _door_frame(model, deg: float) -> tuple[np.ndarray, np.ndarray]:
     return d.body("door").xpos.copy(), d.body("door").xmat.reshape(3, 3).copy()
 
 
-def plan(model) -> dict:
-    """Joint waypoints for each stage, from the model's ground truth."""
+def plan_knob(model) -> list[list[float]]:
+    """Joints to approach the knob, touch it, turn it (top pushed back), clear the door."""
     d = mujoco.MjData(model)
     mujoco.mj_kinematics(model, d)
     k_pos, k_rot = d.body("knob").xpos, d.body("knob").xmat.reshape(3, 3)
@@ -71,13 +71,23 @@ def plan(model) -> dict:
     face = k_pos + k_rot @ [0.005, 0.033, 0.0125]  # high: the lever is the cup's lowest point
     push = -k_rot[:, 2]
     axis = np.cos(KNOB_TILT) * push - np.sin(KNOB_TILT) * k_rot[:, 0]
-    up = [0, 0, 1]
     side = [1, 0, 0]  # the camera on the far side from the door
-    knob = [_pose(face - axis * s, axis, side) for s in (0.10, 0.003)]  # approach, touch
-    knob.append(_pose(face + push * KNOB_PUSH, axis, side))
-    # door: a point on its front face and the face's normal there (the face curves top to
-    # bottom), from rays cast at the door from the robot's side; kept in the door's frame
+    poses = [_pose(face - axis * s, axis, side) for s in (0.10, 0.003)]  # approach, touch
+    poses.append(_pose(face + push * KNOB_PUSH, axis, side))
+    # clear of the door's edge, which comes forward when the door pops open: out and towards us
+    poses.append(_pose(face + k_rot @ [0.15, 0, 0.3], axis, side))
+    return _ik(poses, [0.77, -0.77, 1.38, -3.75, -0.25, 3.14])
+
+
+def plan_door(model, start_deg: float, seed) -> dict:
+    """
+    Joints to grip the door at ``start_deg`` and swing it to ``OPEN_DEG``: a point on the door's
+    front, its face normal there (the face curves top to bottom), both from rays cast at the
+    model's door and kept in the door's frame, then one cup pose per 2 deg of the swing.
+    """
+    d = mujoco.MjData(model)
     p0, r0 = _door_frame(model, 0)
+    mujoco.mj_kinematics(model, d)
     hits = []
     for dx, dy in ((0, 0), (0.01, 0), (0, 0.01)):
         start = p0 + r0 @ (np.r_[GRAB / 1000 + [dx, dy], 0.4] - w.HINGE / 1000)
@@ -88,38 +98,37 @@ def plan(model) -> dict:
     grab = hits[0]
     normal = np.cross(hits[1] - grab, hits[2] - grab)
     normal /= np.linalg.norm(normal)  # out of the front
+    up = [0, 0, 1]
 
     def on_door(deg: float, off: float, shift=(0, 0, 0)) -> np.ndarray:
         p, r = _door_frame(model, deg)
         return _pose(p + r @ (grab + normal * off) + shift, -(r @ normal), up)
 
-    swing = [on_door(deg, 0.002) for deg in np.r_[np.arange(0, OPEN_DEG, 2.0), OPEN_DEG]]
-    approach = on_door(0, 0.12)
-    leave = on_door(OPEN_DEG, 0.12)
-    clear = on_door(OPEN_DEG, 0.4, (0, 0.2, 0.2))  # the open door behind it
-
-    seed = [0.77, -0.77, 1.38, -3.75, -0.25, 3.14]
-    q_knob = _ik(knob, seed)
-    q_swing = _ik([approach, *swing], q_knob[0])
-    q_leave = _ik([leave, clear], q_swing[-1])
-    return {"knob": q_knob, "approach": q_swing[0], "swing": q_swing[1:], "leave": q_leave}
+    angles = np.r_[np.arange(start_deg, OPEN_DEG, 2.0), OPEN_DEG]
+    swing = [on_door(deg, 0.002) for deg in angles]
+    q = _ik([on_door(start_deg, 0.25), on_door(start_deg, 0.05), *swing], seed)
+    leave = _ik([on_door(OPEN_DEG, 0.12), on_door(OPEN_DEG, 0.4, (0, 0.2, 0.2))], q[-1])
+    return {"approach": q[:2], "swing": q[2:], "leave": leave}
 
 
 def open_door(hw, log=print) -> dict:
     """Run the demo on a ``MujocoHardware`` whose loop is running. Returns the door's state."""
-    q = plan(hw.model)
+    knob = plan_knob(hw.model)
     log(f"door: {hw.door()}")
     log("to the knob")
-    hw.move_joints(q["knob"][0], speed=SPEED)
-    log("push the top of the knob")
-    hw.move_path(q["knob"][1:], speed=SLOW)
+    hw.move_joints(knob[0], speed=SPEED)
+    log("turn the knob: push its top back")
+    hw.move_path(knob[1:3], speed=SLOW)
     log(f"door: {hw.door()}")
-    hw.move_path([q["knob"][1], q["knob"][0]], speed=SLOW)
-    if hw.door()["locked"]:
+    hw.move_path([knob[1], knob[0], knob[3]], speed=SLOW)  # back off; the door pops ajar
+    door = hw.door()
+    if door["locked"]:
         raise RuntimeError("the latch didn't release")
+    log(f"door: {door}")
+    q = plan_door(hw.model, door["deg"], knob[3])  # where the door is now (the simulated truth)
     log("to the door")
-    hw.move_joints(q["approach"], speed=SPEED)
-    hw.move_path([q["swing"][0]], speed=SLOW)
+    hw.move_joints(q["approach"][0], speed=SPEED)
+    hw.move_path([q["approach"][1], q["swing"][0]], speed=SLOW)
     hw.gripper("close")
     if not hw.door()["gripped"]:
         raise RuntimeError("the cup didn't grip the door")
@@ -128,7 +137,6 @@ def open_door(hw, log=print) -> dict:
     log(f"door: {hw.door()}, let go")
     hw.gripper("open")
     hw.move_path(q["leave"], speed=SLOW)
-    log(f"door: {hw.door()}")
     log("fold in, turn past the open door, home")
     pan = hw.joints()[0]
     hw.move_path([[pan, *FOLD], [0.0, *FOLD], w.HOME], speed=SPEED)

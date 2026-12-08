@@ -37,7 +37,8 @@ make run URL=http://localhost:8081   # or your task, as on the robot
 
 The door hangs on its back edge at the cabinet's front frame, as in the CAD, and is latched. The
 knob on its lock side turns about its stem: pushing its **top back** towards the cabinet, along
-the door's side, by 15° releases the latch; once opened and shut again, it latches. With the vacuum on (`hw.gripper("close")`),
+the door's side, by 15° releases the latch, and the latch's spring pushes the door ajar (about
+10°, where the hinge friction stops it). Once opened and shut again, it latches. With the vacuum on (`hw.gripper("close")`),
 the cup grips the door when it comes within 1 cm of it; `"open"` lets go.
 `state()["door"]` gives the simulated truth: `deg`, `knob_deg`, `locked`, `gripped`.
 
@@ -49,7 +50,8 @@ make mujoco-door MUJOCO_ARGS="--rate 3"  # three times faster
 `mujoco_cell/door_demo.py` takes its targets from the model, not the camera, and moves only with
 the server's calls (`move_joints`, `move_path`, `gripper`). The cup meets the front edge of the
 knob's upper half, turned 30° away from the door (its body would hit the door's edge), and
-pushes 6 mm back. On the door it grips square to the face, which curves top to bottom. After
+pushes 6 mm back, then backs off clear of the door's edge, which comes forward as the door
+pops. It grips the door where it stopped (`state()["door"]["deg"]`), square to the face, which curves top to bottom. After
 the swing, the arm folds in before it turns home: a straight joint move home goes through the
 open door.
 
@@ -81,6 +83,6 @@ hw.gripper("close")  # suction on (tool output 0); "open": off
   is the simulated truth, so `geometry.camera_to_base` works directly.
 - **Suction grips the door only** (a ball joint at the cup's tip, no force limit): nothing else
   is picked up.
-- **The latch and the knob are guesses:** its travel (30°), spring and the 15° that release it. The door
-  doesn't pop open when it's released.
+- **The latch and the knob are guesses:** the knob's travel (30°), spring and the 15° that
+  release it; the latch's spring (60 N m/rad up to 10°) and the hinge friction (4 N m).
 - Not modelled: the cabinet's 4° lean, cables, other teams' points.

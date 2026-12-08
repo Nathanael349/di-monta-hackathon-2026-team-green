@@ -143,13 +143,14 @@ def _settle(model, data, latch, seconds, torque=0.0):
     return np.degrees(data.qpos[latch.door])
 
 
-def test_door_is_latched_until_the_knob_is_pushed_and_latches_when_shut():
+def test_door_is_latched_pops_ajar_when_the_knob_turns_and_latches_when_shut():
     model, data = w.build()
     latch = w.Latch(model)
     assert _settle(model, data, latch, 1.0, torque=50) < 0.5  # pulled hard, locked
     data.qpos[latch.knob] = w.KNOB_UNLOCK + 0.01  # the top of the knob pushed in
     _settle(model, data, latch, 0.01)
     assert not latch.locked(data)
+    assert abs(_settle(model, data, latch, 2.0) - np.degrees(w.DOOR_POP)) < 2  # the spring
     assert _settle(model, data, latch, 1.0, torque=50) > 10  # opens
     _settle(model, data, latch, 3.0, torque=-50)  # pushed shut
     assert latch.locked(data)

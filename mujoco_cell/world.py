@@ -47,6 +47,9 @@ KNOB_PIVOT = np.array([322.5, 1245.0, 37.5])  # CAD: where the stem meets the pl
 KNOB_RANGE = np.radians([-2.0, 30.0])  # GUESS: + = top pushed back
 KNOB_UNLOCK = np.radians(15.0)  # GUESS: the top pushed back this far releases the latch
 KNOB_SPRING = 0.5  # GUESS: N m/rad back to rest
+DOOR_POP = np.radians(10.0)  # GUESS: released, the latch's spring pushes the door open this far
+POP_SPRING = 60.0  # GUESS: N m/rad, while the door is open less than DOOR_POP
+DOOR_FRICTION = 4.0  # GUESS: N m in the hinges and the seal; stops the door near DOOR_POP
 SUCTION_REACH = 0.01  # GUESS: the vacuum grips a surface this close to the cup (m)
 
 # --- end effector: Schmalz ECBPi 12 24V-DC M12-8 (10.03.01.00314), on the flange axis
@@ -144,7 +147,8 @@ def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers
     door = world.add_body(name="door", pos=p_machine + r_machine @ HINGE / 1000,
                           quat=quat(r_machine))  # fmt: skip
     door.add_joint(name="door", type=mujoco.mjtJoint.mjJNT_HINGE, axis=[0, -1, 0],
-                   range=np.radians([0, 120]), limited=True, damping=5.0)  # fmt: skip
+                   range=np.radians([0, 120]), limited=True, damping=5.0,
+                   frictionloss=DOOR_FRICTION, springref=DOOR_POP)  # fmt: skip
     panel, plate = _door_and_knob()
     cad(door, "door_panel", "", np.eye(3), -HINGE / 1000, DARK, mesh=panel, mass=DOOR_MASS)
     spec.add_exclude(bodyname1="world", bodyname2="door")  # it rests shut against the cabinet
@@ -214,12 +218,15 @@ def _door_and_knob():
 
 class Latch:
     """
-    The door's lock, an equality that holds the door shut. Pushing the knob's top in past
-    ``KNOB_UNLOCK`` releases it; once the door has been opened and is shut again, it locks.
-    Call ``step`` after every physics step.
+    The door's lock, an equality that holds the door shut. Turning the knob past
+    ``KNOB_UNLOCK`` releases it, and the latch's spring pushes the door open to about
+    ``DOOR_POP``; once the door has been opened and is shut again, it locks (the spring is
+    pressed in again on the way). Call ``step`` after every physics step.
     """
 
     def __init__(self, model) -> None:
+        self.model = model
+        self.door_joint = model.joint("door").id
         self.eq = model.equality("door_lock").id
         self.door = int(model.joint("door").qposadr[0])
         self.knob = int(model.joint("knob").qposadr[0])
@@ -236,6 +243,8 @@ class Latch:
             self.opened = True
         elif self.opened and data.qpos[self.door] < np.radians(0.5):
             data.eq_active[self.eq] = 1
+        pressed = data.qpos[self.door] < DOOR_POP  # the spring only reaches this far
+        self.model.jnt_stiffness[self.door_joint] = POP_SPRING if pressed else 0.0
 
 
 def suction(model, data, on: bool) -> bool:
