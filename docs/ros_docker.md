@@ -49,6 +49,7 @@ In RViz (*MotionPlanning* panel, *Planning* tab):
 | | |
 |---|---|
 | `make ros-sim` | MoveIt + RViz + bridge on `SimHardware` |
+| `make ros-mujoco` | the same against the MuJoCo cell (`make mujoco` first, [mujoco.md](mujoco.md)) |
 | `make ros-run` | the same against the hardware server `URL=` (default `http://localhost:8080`). **Your slot only** |
 | `TIME_SCALE=10 make ros-run` | stretch every trajectory ×10 (also works with `ros-sim`) |
 | `make ros-shell` | shell in the container (ROS sourced; `ros2 topic list`, ...) |
@@ -68,8 +69,8 @@ The same pattern as `ctrl_weld`, kept slim:
 - **The image holds dependencies only** ([docker/ros2.Dockerfile](../docker/ros2.Dockerfile)):
   `ros:jazzy-ros-base` + MoveIt (move_group, OMPL, KDL, RViz plugin) + `ur_description` + RViz,
   and `team_solution`'s Python dependencies from apt. No Gazebo, no desktop image, no source builds.
-  The cell's physics simulation runs in MuJoCo in the venv instead ([model.md](model.md)); the
-  image only writes the UR20 model for it (`make mujoco-model`).
+  The cell is simulated in MuJoCo in the venv instead ([mujoco.md](mujoco.md)): `make ros-mujoco`
+  drives it from RViz. The image only writes the UR20 model for it (`make mujoco-model`).
 - **Your checkout is bind-mounted** at `/ws`. colcon builds into `ros2_ws/` of this checkout
   (`--symlink-install`), so a code change needs no image rebuild, and each clone or worktree has
   its own build.

@@ -4,9 +4,9 @@ Newest first. One line per change that matters to a teammate or the jury.
 
 ## [Unreleased]
 
-- Cell simulation in MuJoCo (desk only): `scripts/cell_sim.py` runs the whole job with physics;
-  the cell geometry is `team_solution/cell_model.py`, every value tagged measured or guessed
-  (`docs/model.md`). `make install-sim`, `make mujoco-model` (uses the ROS image), `make latch`.
+- The cell in MuJoCo (desk only): UR20 on its table, cabinet with door, Schmalz ECBPi suction
+  gripper, D455 with our calibration. It answers like the hardware server: `make mujoco`, then
+  `make ros-mujoco` (MoveIt) or `make run URL=http://localhost:8081`. See `docs/mujoco.md`.
 
 - ROS 2 + MoveIt in Docker: `make ros-sim` opens RViz to plan and execute on `SimHardware`;
   `make ros-run` executes through the hardware server (never directly on the robot). See

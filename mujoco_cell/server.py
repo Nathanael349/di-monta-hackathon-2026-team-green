@@ -1,0 +1,338 @@
+"""
+The cell in MuJoCo behind the hardware server's HTTP interface. Desk only.
+
+    python -m mujoco_cell                 window + server on http://localhost:8081
+    python -m mujoco_cell --door 90       start with the door open
+    python -m mujoco_cell --headless      no window (tests, remote PCs)
+
+Anything that talks to the hardware server talks to this instead, unchanged:
+``HardwareClient("http://localhost:8081")``, ``make run URL=http://localhost:8081``, and MoveIt
+through ``make ros-mujoco``. Checks and refusals are SimHardware's, the same as the server's.
+Motions take their real time and are shown in the window; ``hw.rgbd()`` renders the D455.
+Suction: ``hw.gripper("close")`` switches the vacuum on (tool output 0), ``"open"`` off; it is
+shown, not simulated (nothing is picked up).
+"""
+
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import queue
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import mujoco
+import numpy as np
+
+from mujoco_cell import world as w
+from team_solution.geometry import fk
+from team_solution.hw_client import HardwareError
+from team_solution.sim_hw import SimHardware, _dist, _duration, _refuse
+
+PORT = 8081
+FPS = 60
+
+
+class MujocoHardware(SimHardware):
+    """SimHardware whose motions play out in a MuJoCo world (``loop`` must be running)."""
+
+    def __init__(self, model, data, t_flange_cam=None, points=None) -> None:
+        config = {
+            "gripper": {
+                "enabled": True,
+                "type": "digital_output",  # the ECBPi's vacuum, switched by a tool output
+                "output": "tool",
+                "pin": 0,
+                "close_value": True,
+                "settle_s": 0.3,
+            },
+            "camera": {
+                "mount": "wrist",
+                "width": w.INTRINSICS["width"],
+                "height": w.INTRINSICS["height"],
+            },  # fmt: skip
+        }
+        super().__init__(config=config, points=points, realtime=False)
+        self.model, self.data = model, data
+        self.arm = w.arm_qpos_index(model)
+        self.arm_dof = [int(model.joint(n).dofadr[0]) for n in w.ARM_JOINTS]
+        self.t_flange_cam = w.hand_eye() if t_flange_cam is None else np.asarray(t_flange_cam)
+        self.lock = threading.Lock()
+        self._plan = None  # (times from 0, positions) for the next _arrive
+        self._motion = None  # (times, positions, start time, done event) being played
+        self._stop = threading.Event()
+        self._renders: queue.Queue = queue.Queue()
+        self.running = threading.Event()  # set while `loop` runs
+        self.data.qpos[self.arm] = self.q
+        mujoco.mj_forward(model, data)
+
+    # ------------------------------------------------------------- the server's rules
+
+    def _busy(self) -> None:
+        if self._motion is not None:
+            raise _refuse("busy: another motion is running", 409)
+
+    def move_joints(self, *a, **k):
+        self._busy()
+        return super().move_joints(*a, **k)
+
+    def move_posture(self, *a, **k):
+        self._busy()
+        return super().move_posture(*a, **k)
+
+    def move_path(self, waypoints, speed=None, acc=None, blend=0.0, wait: bool = True):
+        self._busy()
+        v, a = self._speed(speed, acc, linear=False)
+        times, q, t = [0.0], [list(self.q)], 0.0
+        for wp in waypoints or []:
+            t += max(_duration(_dist(q[-1], wp), v, a), 1e-3)
+            times.append(t)
+            q.append(list(wp))
+        self._plan = (times, q)
+        return super().move_path(waypoints, speed, acc, blend, wait)
+
+    def run_trajectory(self, times, positions, wait: bool = True):
+        self._busy()
+        self._plan = ([t - times[0] for t in times], [list(p) for p in positions])
+        return super().run_trajectory(times, positions, wait)
+
+    def stop(self) -> None:
+        super().stop()
+        self._stop.set()
+
+    def state(self) -> dict:
+        s = super().state()
+        s["backend"], s["busy"] = "mujoco", self._motion is not None
+        return s
+
+    def info(self) -> dict:
+        i = super().info()
+        i.update(backend="mujoco", tcp_tip_z=w.TCP_Z, gripper={"type": "schmalz ECBPi 12"})
+        return i
+
+    # ------------------------------------------------------------- motion
+
+    def _arrive(self, goal, duration: float) -> dict:
+        plan, self._plan = self._plan, None
+        if plan is None:
+            plan = ([0.0, max(duration, 1e-3)], [list(self.q), [float(v) for v in goal]])
+        if self.running.is_set():
+            done = threading.Event()
+            self._stop.clear()
+            self._motion = (plan[0], plan[1], time.monotonic(), done)
+            done.wait()
+            stopped = self._stop.is_set()
+        else:  # no loop (tests): arrive at once
+            self.q, stopped = [float(v) for v in plan[1][-1]], False
+        self.last_result = {
+            "status": "stopped" if stopped else "arrived",
+            "reason": "stop" if stopped else None,
+            "message": "",
+            "duration_s": round(plan[0][-1], 3),
+            "final_joints": list(self.q),
+            "final_tcp_posture": self.tcp_posture(),
+            "urscript": "(mujoco: nothing sent)",
+        }
+        return self.last_result
+
+    def tick(self) -> None:
+        """Advance the motion being played: called by `loop`."""
+        motion = self._motion
+        if motion is None:
+            return
+        times, positions, start, done = motion
+        t = time.monotonic() - start
+        p = np.asarray(positions)
+        self.q = [float(np.interp(t, times, p[:, j])) for j in range(6)]
+        if t >= times[-1] or self._stop.is_set():
+            if t >= times[-1]:
+                self.q = [float(v) for v in positions[-1]]
+            self._motion = None
+            done.set()
+
+    # ------------------------------------------------------------- camera
+
+    def rgbd(self) -> dict:
+        if not self.running.is_set():
+            raise _refuse("camera: the simulation loop is not running", 409)
+        reply: queue.Queue = queue.Queue()
+        self._renders.put(reply)
+        color, depth = reply.get(timeout=10)
+        lo, hi = w.DEPTH_RANGE
+        depth_mm = np.where((depth > lo) & (depth < hi), depth * 1000, 0).astype(np.uint16)
+        return {
+            "color": color,
+            "depth": depth_mm,
+            "depth_scale": 0.001,
+            "intrinsics": dict(w.INTRINSICS, model="none", distortion=[0.0] * 5),
+            "joints": list(self.q),
+            "tcp_posture": self.tcp_posture(),
+            "flange_posture": fk(self.q),
+            "camera_mount": "wrist",
+            "extrinsics": self.t_flange_cam.tolist(),  # the simulated truth
+            "timestamp": time.time(),
+        }
+
+    # ------------------------------------------------------------- the loop
+
+    def loop(self, viewer=None, until: threading.Event | None = None) -> None:
+        """Main thread: play motions, step the door's physics, render frames, update the window."""
+        m, d = self.model, self.data
+        steps = max(1, round(1 / FPS / m.opt.timestep))
+        renderer = None
+        self.running.set()
+        try:
+            while (viewer is None or viewer.is_running()) and not (until and until.is_set()):
+                t0 = time.monotonic()
+                self.tick()
+                with self.lock:
+                    for _ in range(steps):  # the arm is kinematic: hold it, step the rest
+                        d.qpos[self.arm], d.qvel[self.arm_dof] = self.q, 0
+                        mujoco.mj_step(m, d)
+                    d.qpos[self.arm] = self.q
+                    mujoco.mj_forward(m, d)
+                while not self._renders.empty():
+                    if renderer is None:
+                        renderer = mujoco.Renderer(m, w.INTRINSICS["height"], w.INTRINSICS["width"])
+                    renderer.update_scene(d, "d455")
+                    color = renderer.render().copy()
+                    renderer.enable_depth_rendering()
+                    renderer.update_scene(d, "d455")
+                    depth = renderer.render().copy()
+                    renderer.disable_depth_rendering()
+                    self._renders.get().put((color, depth))
+                if viewer is not None:
+                    with viewer.lock():
+                        viewer.sync()
+                time.sleep(max(0.0, 1 / FPS - (time.monotonic() - t0)))
+        finally:
+            self.running.clear()
+
+
+# ---------------------------------------------------------------- HTTP
+
+
+def make_handler(hw: MujocoHardware):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args) -> None:  # quiet: hw_bridge polls /api/state at 20 Hz
+            pass
+
+        def _send(self, status: int, payload, raw: bool = False) -> None:
+            body = payload if raw else json.dumps(payload).encode()
+            self.send_response(status)
+            kind = "application/octet-stream" if raw else "application/json"
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _run(self, call) -> None:
+            try:
+                result = call()
+            except HardwareError as err:
+                self._send(err.status, {"detail": err.detail})
+            except (KeyError, TypeError, ValueError) as err:
+                self._send(422, {"detail": f"bad request: {err}"})
+            else:
+                if isinstance(result, bytes):
+                    self._send(200, result, raw=True)
+                else:
+                    self._send(200, result)
+
+        def do_GET(self) -> None:  # noqa: N802 (http.server's name)
+            routes = {
+                "/api/state": hw.state,
+                "/api/info": hw.info,
+                "/api/points": hw.points,
+                "/api/motion": hw.motion,
+                "/api/gripper": hw.gripper_state,
+                "/api/camera/rgbd": lambda: _npz(hw.rgbd()),
+            }
+            if self.path not in routes:
+                return self._send(404, {"detail": f"no {self.path}"})
+            self._run(routes[self.path])
+
+        def do_POST(self) -> None:  # noqa: N802
+            n = int(self.headers.get("Content-Length") or 0)
+            b = json.loads(self.rfile.read(n) or b"{}")
+            p = self.path
+            if p == "/api/move/joints":
+                call = lambda: hw.move_joints(b["joints"], b.get("speed"), b.get("acc"))  # noqa: E731
+            elif p == "/api/move/posture":
+                call = lambda: hw.move_posture(  # noqa: E731
+                    b["posture"], b.get("linear", False), b.get("speed"), b.get("acc")
+                )
+            elif p == "/api/move/path":
+                call = lambda: hw.move_path(  # noqa: E731
+                    b["waypoints"], b.get("speed"), b.get("acc"), b.get("blend", 0.0)
+                )
+            elif p == "/api/move/trajectory":
+                call = lambda: hw.run_trajectory(b["times"], b["positions"])  # noqa: E731
+            elif p.startswith("/api/points/") and p.endswith("/go"):
+                call = lambda: hw.go_to_point(p.split("/")[3], b.get("speed"))  # noqa: E731
+            elif p == "/api/gripper":
+                call = lambda: hw.gripper(**b)  # noqa: E731
+            elif p == "/api/stop":
+                call = lambda: hw.stop() or {"status": "stopped"}  # noqa: E731
+            else:
+                return self._send(404, {"detail": f"no {p}"})
+            if b.get("wait") is False:  # the server returns at once; the result is /api/motion
+                threading.Thread(target=self._quiet, args=(call,), daemon=True).start()
+                return self._send(200, {"status": "started"})
+            self._run(call)
+
+        @staticmethod
+        def _quiet(call) -> None:
+            try:
+                call()
+            except HardwareError:
+                pass
+
+    return Handler
+
+
+def _npz(frame: dict) -> bytes:
+    meta = {k: v for k, v in frame.items() if k not in ("color", "depth")}
+    buf = io.BytesIO()
+    np.savez(buf, meta=np.array(json.dumps(meta)), color=frame["color"], depth=frame["depth"])
+    return buf.getvalue()
+
+
+def serve(hw: MujocoHardware, port: int = PORT) -> ThreadingHTTPServer:
+    """Start the HTTP server in a background thread; ``hw.loop`` must run in the main thread."""
+    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(hw))  # this PC only
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def main(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser(prog="mujoco_cell", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)  # fmt: skip
+    ap.add_argument("--port", type=int, default=PORT)
+    ap.add_argument("--door", type=float, default=0.0, help="door angle at the start, deg")
+    ap.add_argument("--points", help="taught points (.json/.yaml), for hw.go_to_point")
+    ap.add_argument("--headless", action="store_true", help="no window")
+    args = ap.parse_args(argv)
+
+    model, data = w.build(door_deg=args.door)
+    hw = MujocoHardware(model, data, points=args.points)
+    server = serve(hw, args.port)
+    print(f"MuJoCo cell on http://localhost:{args.port}  (Ctrl-C or close the window to stop)", flush=True)
+    print(f"  MoveIt: make ros-mujoco    task: make run URL=http://localhost:{args.port}", flush=True)
+    try:
+        if args.headless:
+            hw.loop()
+        else:
+            import mujoco.viewer
+
+            with mujoco.viewer.launch_passive(model, data) as viewer:
+                viewer.cam.lookat[:] = [0.0, -0.7, 0.2]
+                viewer.cam.distance, viewer.cam.azimuth, viewer.cam.elevation = 3.4, 60, -20
+                hw.loop(viewer)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.shutdown()

@@ -4,7 +4,7 @@ URL  ?= http://localhost:8080
 
 .PHONY: help install check lint format test run dry-run gui sim sim-dry-run update-hw hooks clean
 .PHONY: ros-setup ros-image ros-build ros-shell ros-up ros-down ros-test ros-sim ros-run ros-clean
-.PHONY: install-sim mujoco-model latch latch-view
+.PHONY: install-sim mujoco-model mujoco mujoco-headless ros-mujoco
 
 # own PC: SIM_ARGS="--replay data/cell_recordings --points data/points.yaml"
 SIM_ARGS ?=
@@ -31,10 +31,10 @@ help:
 	@echo "make ros-shell  shell in the container      make ros-build  colcon build"
 	@echo "make ros-test   colcon test                 make ros-setup  rebuild the image"
 	@echo ""
-	@echo "Cell simulation in MuJoCo, desk only (docs/model.md):"
-	@echo "make install-sim    add MuJoCo to the venv"
-	@echo "make mujoco-model   UR20 for MuJoCo in data/ur20_mujoco/ (uses the ROS image)"
-	@echo "make latch          door + floor catch physics (latch-view: watch one case)"
+	@echo "The cell in MuJoCo, desk only (docs/mujoco.md):"
+	@echo "make install-sim    add MuJoCo to the venv     make mujoco-model  UR20 for it (Docker, once)"
+	@echo "make mujoco         window + hardware server on $(MUJOCO_URL)"
+	@echo "make ros-mujoco     MoveIt + RViz driving it (second terminal)"
 
 $(BIN)/python:
 	python3 -m venv $(VENV)
@@ -141,11 +141,23 @@ mujoco-model: ros-image
 		> data/ur20_mujoco/ur20.urdf && cp $(UR_SHARE)/meshes/ur20/collision/*.stl data/ur20_mujoco/'
 	PYTHONPATH= $(BIN)/python scripts/ur20_mujoco.py
 
-latch:
-	PYTHONPATH= $(BIN)/python scripts/latch_physics.py
+MUJOCO_PORT ?= 8081
+MUJOCO_URL  := http://localhost:$(MUJOCO_PORT)
+MUJOCO_ARGS ?=
 
-latch-view:
-	PYTHONPATH= $(BIN)/python scripts/latch_physics.py --view
+mujoco: data/ur20_mujoco/ur20.xml
+	PYTHONPATH= $(BIN)/python -m mujoco_cell --port $(MUJOCO_PORT) $(MUJOCO_ARGS)
+
+mujoco-headless: data/ur20_mujoco/ur20.xml
+	PYTHONPATH= $(BIN)/python -m mujoco_cell --port $(MUJOCO_PORT) --headless $(MUJOCO_ARGS)
+
+data/ur20_mujoco/ur20.xml:
+	$(MAKE) mujoco-model
+
+# MoveIt's Execute goes to the MuJoCo cell (start `make mujoco` first)
+ros-mujoco: ros-build
+	$(XHOST)
+	$(ROS_RUN) $(ROS_LAUNCH) sim:=false url:=$(MUJOCO_URL)
 
 clean:
 	rm -rf .pytest_cache .ruff_cache build *.egg-info

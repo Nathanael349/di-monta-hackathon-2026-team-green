@@ -12,19 +12,18 @@ dependencies = [
     "numpy>=1.26",
     "pillow>=10.0",           # sim_hw: replay recorded frames
     "pyyaml>=6.0",            # sim_hw: points / limits files from the hardware PC
-    "opencv-python-headless>=4.9,<5",  # perception
     # add what you need, with a lower bound
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "ruff==0.16.1"]
-sim = ["mujoco>=3.2"]  # desk only: physics simulation
+sim = ["mujoco>=3.2", "scipy>=1.11"]  # desk only: mujoco_cell (scipy: its tests)
 
 [project.scripts]
 team-solution = "team_solution.__main__:main"
 
 [tool.setuptools.packages.find]
-include = ["team_solution*"]
+include = ["team_solution*", "mujoco_cell*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

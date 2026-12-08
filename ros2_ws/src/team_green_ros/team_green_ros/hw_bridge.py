@@ -44,7 +44,14 @@ class HwBridge(Node):
             self.get_logger().info("SimHardware: no server, no robot")
         else:
             self.hw = HardwareClient(url)
-            self.get_logger().warn(f"HARDWARE SERVER {url}: Execute moves the real robot")
+            try:
+                backend = self.hw.state().get("backend", "")
+            except (HardwareError, OSError):
+                backend = ""  # not up yet: assume the robot
+            if backend == "mujoco":
+                self.get_logger().info(f"MuJoCo cell at {url}: no robot")
+            else:
+                self.get_logger().warn(f"HARDWARE SERVER {url}: Execute moves the real robot")
         self.get_logger().info(f"time_scale = {self.time_scale}")
 
         self._lock = threading.Lock()
