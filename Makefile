@@ -3,6 +3,7 @@ BIN  := $(VENV)/bin
 URL  ?= http://localhost:8080
 
 .PHONY: help install check lint format test run dry-run gui sim sim-dry-run update-hw hooks clean
+.PHONY: calib-board calib calib-manual calib-sim calib-solve
 .PHONY: ros-setup ros-image ros-build ros-shell ros-up ros-down ros-test ros-sim ros-run ros-clean
 
 # own PC: SIM_ARGS="--replay data/cell_recordings --points data/points.yaml"
@@ -23,6 +24,11 @@ help:
 	@echo "make sim-dry-run"
 	@echo "make update-hw  get the organisers' newest hw_client.py + sim_hw.py"
 	@echo "make hooks      run 'make lint' before every commit"
+	@echo ""
+	@echo "Camera calibration (docs/calibration.md); CALIB_ARGS='--square 0.0351 --marker 0.0262':"
+	@echo "make calib-board  board image to print     make calib-sim    rehearse, no robot"
+	@echo "make calib        robot moves through views  make calib-manual you move, Enter captures"
+	@echo "make calib-solve RUN=data/calib/<run>   solve again from saved frames"
 	@echo ""
 	@echo "ROS 2 + MoveIt in Docker (docs/ros_docker.md):"
 	@echo "make ros-sim    RViz + MoveIt on SimHardware: drag, Plan, Execute"
@@ -72,6 +78,24 @@ update-hw:
 
 hooks:
 	git config core.hooksPath scripts/hooks
+
+# ---------------------------------------------------------------- camera calibration
+CALIB = PYTHONPATH= $(BIN)/python -m team_solution.calibrate $(CALIB_ARGS)
+
+calib-board:
+	$(CALIB) board
+
+calib-sim:
+	$(CALIB) capture --sim
+
+calib:
+	$(CALIB) capture --url $(URL)
+
+calib-manual:
+	$(CALIB) capture --manual --url $(URL)
+
+calib-solve:
+	$(CALIB) solve $(RUN)
 
 # ---------------------------------------------------------------- ROS 2 in Docker
 # The image holds dependencies only; this checkout is mounted at /ws and colcon builds

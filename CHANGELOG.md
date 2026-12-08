@@ -4,6 +4,10 @@ Newest first. One line per change that matters to a teammate or the jury.
 
 ## [Unreleased]
 
+- Camera hand-eye calibration with a printed ChArUco board: `make calib-board`, `make calib`
+  (robot moves through views) or `make calib-manual`, result in `data/hand_eye.json`; checks the
+  server's `extrinsics`. See `docs/calibration.md`. New dependency: `opencv-python-headless`.
+
 - ROS 2 + MoveIt in Docker: `make ros-sim` opens RViz to plan and execute on `SimHardware`;
   `make ros-run` executes through the hardware server (never directly on the robot). See
   `docs/ros_docker.md`. `make test` now ignores a sourced host ROS.

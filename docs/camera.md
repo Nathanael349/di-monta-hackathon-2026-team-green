@@ -40,7 +40,8 @@ p_base = g.camera_to_base(p_cam, f)  # m, robot base frame
 - wrist camera: `T_base_cam = T_base_flange(flange_posture) @ extrinsics`
 - static camera: `T_base_cam = extrinsics`
 
-It raises `ValueError` while the camera is not calibrated (`extrinsics` is `None`).
+It raises `ValueError` while the camera is not calibrated (`extrinsics` is `None`). To check the
+server's result or calibrate it ourselves, see [calibration.md](calibration.md).
 
 From a base-frame point to a motion, e.g. 10 cm above the point with the current tool
 orientation:

@@ -8,6 +8,8 @@ After each slot you get a zip (`make slot-end` on the hardware PC). Unzip it her
 ```text
 data/
 ├── points_<date>_<time>.json   your points: GUI, *Save points (JSON)*. Commit this file
+├── hand_eye.json         our camera calibration (make calib). Commit this file
+├── calib/                calibration frames and board.png (not committed)
 ├── points.yaml           the same points, from the zip (not committed)
 └── recordings/           frames saved with the GUI's *Save frame*
     ├── <time>_color.png  RGB
