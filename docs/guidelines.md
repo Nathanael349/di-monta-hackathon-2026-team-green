@@ -47,19 +47,25 @@ desk:  unzip the handout into data/ · replay it · merge the slot branch · imp
 
 - **Mon 7.12., getting to know the system:** 08:30–10:30 for the organisers, introduction
   10:30–12:30, then a 30-minute break. After it, 45 minutes per team at the robot: blue 13:00–13:45, red 14:00–14:45, green 15:00–15:45.
-- **Tue 8.12. to Mon 14.12.,** without the weekend: one 2-hour slot per team and day. Each day the
-  first team moves to the end (table below).
-- **Tue 15.12.:** set-up 09:00–09:15, then presentation of the results, 1 hour 15 minutes per team:
-  blue 09:15–10:30, red 10:45–12:00, green 13:00–14:15, with lunch 12:00–13:00.
-  Then 14:30–14:45 jury evaluation and 14:45–15:45 wrap-up and ceremony. The breaks are 15 minutes.
+- **Tue 8.12. to Mon 14.12.,** without the weekend: one slot per team and day, 2 hours on Wed,
+  Thu and Mon. Each day the first team moves to the end (table below). Two days are shorter
+  because of the RS lecture:
+  - **Tue 8.12.:** lecture 12:30–14:00, with 20 minutes there and back, so 12:10–14:20 is blocked:
+    red 09:15–10:35, green 10:50–12:10, blue 14:20–15:45.
+  - **Fri 11.12.:** lecture 08:30–10:00, set-up 10:02–10:15, then 1 hour 40 per team:
+    red 10:15–11:55, green 12:10–13:50, blue 14:05–15:45.
+- **Tue 15.12.:** set-up 09:00–09:10, then presentation of the results, 1 hour per team:
+  blue 09:10–10:10, red 11:50–12:50, green 13:35–14:35. Between blue and red, the Panda
+  presentation 10:30–11:30, with 20 minutes of buffer before and after; lunch 12:50–13:35.
+  Then a break, 14:50–15:05 jury evaluation and 15:05–15:45 wrap-up and ceremony.
   From 16:00, open end: presentation by the organisers.
 
 | | slot 1: 09:15–11:15 | slot 2: 11:30–13:30 | slot 3: 13:45–15:45 |
 |---|---|---|---|
-| Tue 8.12. | red | green | blue |
+| Tue 8.12. | red 09:15–10:35 | green 10:50–12:10 | blue 14:20–15:45 |
 | Wed 9.12. | green | blue | red |
 | Thu 10.12. | blue | red | green |
-| Fri 11.12. | red | green | blue |
+| Fri 11.12. | red 10:15–11:55 | green 12:10–13:50 | blue 14:05–15:45 |
 | Mon 14.12. | green | blue | red |
 
 From 8.12. to 14.12., **09:00–09:15** is set-up and **15:45–16:00** is wrap-up. Slots end on time, and the 15-minute breaks are for the changeover.
