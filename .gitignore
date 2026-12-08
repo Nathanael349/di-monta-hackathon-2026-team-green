@@ -13,5 +13,10 @@ dist/
 
 # recordings and models stay out of git (size); keep data/README.md
 data/*
+!data/models
+!data/predictions
+!data/project-1
+!data/runs
+!data/yolo_dataset
 !data/README.md
 !data/points*.json

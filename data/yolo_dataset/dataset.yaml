@@ -1,0 +1,6 @@
+path: /Users/richardha/Downloads/team-green/data/yolo_dataset
+train: images/train
+val: images/val
+names:
+  0: Bolt
+  1: Knob
