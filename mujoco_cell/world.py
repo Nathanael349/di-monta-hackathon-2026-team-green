@@ -78,17 +78,22 @@ T_FLANGE_CAM = np.array(  # CALIB: hand-eye, OpenCV camera frame (x right, y dow
 CAMERA_BOX = (0.124, 0.029, 0.026)  # SHEET: width, height, depth (x, y, z of the camera frame)
 DEPTH_RANGE = (0.4, 6.0)  # SHEET: the D455 reads no depth outside this (m)
 
-# --- the T-handle lock (``build(lock="thandle")``): the cabinet's lock as on the robot, not the
-# CAD's rocker. A black paddle that turns about a key cylinder at its lower end, the axis square
-# to the door; the cylinder's face is a white disc. Door frame (m): x towards the free edge, y up,
-# z out of the front. Sizes: our lock (paddle 16 x 55 mm, cylinder 14.5 mm); place and depths GUESS
-THANDLE_AXIS = np.array([0.540, 1.220, 0.1132])  # the axis meets the door's front (CAD, by ray)
+# --- the T-handle lock (``build(lock="thandle")``): the cabinet's lock as on the robot, in place of
+# the CAD's rocker plate on the door's lock-side edge. A black paddle that turns about a key
+# cylinder at its lower end, the axis square to the edge; the cylinder's face is a white disc.
+# Door frame (m): x out of that edge, y up, z out of the front. The lock's frame: z out of the
+# edge (its axis), y up, x = y cross z (towards the cabinet). Sizes: our lock (paddle 16 x 55 mm,
+# cylinder 14.5 mm); the rest GUESS
+# where the axis meets the edge: as the CAD's stem, 1245 mm up at the paddle's middle and 37.5 mm
+# deep; the edge is flat at x 605 mm (CAD, by ray)
+THANDLE_AXIS = np.array([0.605, 1.2255, 0.0375])
+THANDLE_ROT = np.array([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]])  # lock -> door
 THANDLE_PLATE = (0.050, 0.110, 0.003)  # the lock's plate on the door: width, height, thickness
 THANDLE_GAP = 0.008  # between the plate and the paddle's back: the stem
 THANDLE_PADDLE = (0.016, 0.055, 0.012)  # width, length, thickness
 THANDLE_LOW = 0.008  # the axis is this far above the paddle's lower end
 THANDLE_DISC = 0.0145  # the cylinder's face: a white disc this wide, on the paddle's front
-THANDLE_RANGE = np.radians([-2.0, 95.0])  # GUESS: + = anticlockwise seen from the front
+THANDLE_RANGE = np.radians([-2.0, 95.0])  # GUESS: + = the top towards the door's front
 THANDLE_UNLOCK = np.radians(60.0)  # GUESS: turned this far, the latch releases
 THANDLE_SPRING = 0.3  # GUESS: N m/rad back to rest
 THANDLE_ARMATURE = 0.01  # GUESS: kg m^2, the latch's works; it also stiffens the fingers' hold
@@ -155,8 +160,8 @@ def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers
     Compiled ``(model, data)`` with the arm at home and the door at ``door_deg``.
     ``markers``: world points to show as small red spheres (checks, debugging).
     ``cabinet``: 4x4 that moves the cabinet from where the CAD has it (``cabinet_offset``).
-    ``lock``: "rocker" (the CAD's knob on the door's edge) or "thandle" (a T-handle on its
-    front, ``THANDLE_*``), moved ``knob_shift`` (m: towards the free edge, up) from where
+    ``lock``: "rocker" (the CAD's knob plate on the door's edge) or "thandle" (a T-handle there,
+    ``THANDLE_*``), moved ``knob_shift`` (m: towards the door's front, up) from where
     ``THANDLE_AXIS`` has it. ``gripper``: "ecbpi" (suction) or "2fg7" (``TWOFG_*``).
     """
     if lock not in ("rocker", "thandle") or gripper not in ("ecbpi", "2fg7"):
@@ -268,16 +273,18 @@ def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers
 
 
 def _thandle(door, shift: np.ndarray) -> None:
-    """The T-handle on the door's front (``THANDLE_*``): the plate on the door, the paddle and
-    its white disc on the body "knob", which turns about the joint "knob" (door frame z)."""
+    """The T-handle on the door's lock-side edge (``THANDLE_*``): the body "lock" (its frame:
+    ``THANDLE_ROT``) with the plate, and on it the body "knob" (paddle, white disc), which turns
+    about the joint "knob": the lock's z, out of the edge."""
     box, cyl = mujoco.mjtGeom.mjGEOM_BOX, mujoco.mjtGeom.mjGEOM_CYLINDER
-    axis = THANDLE_AXIS + [shift[0], shift[1], 0.0]
+    lock = door.add_body(name="lock", pos=THANDLE_AXIS + [0.0, shift[1], shift[0]],
+                         quat=quat(THANDLE_ROT))  # fmt: skip
     pw, pl, pd = THANDLE_PADDLE
     up = pl / 2 - THANDLE_LOW  # the paddle's centre above the axis
     plate_w, plate_h, plate_t = THANDLE_PLATE
-    door.add_geom(name="knob_plate", type=box, size=[plate_w / 2, plate_h / 2, plate_t / 2],
-                  pos=axis + [0, up, plate_t / 2], rgba=[0.45, 0.46, 0.48, 1])  # fmt: skip
-    knob = door.add_body(name="knob", pos=axis)
+    lock.add_geom(name="knob_plate", type=box, size=[plate_w / 2, plate_h / 2, plate_t / 2],
+                  pos=[0, up, plate_t / 2], rgba=[0.45, 0.46, 0.48, 1])  # fmt: skip
+    knob = lock.add_body(name="knob")
     knob.add_joint(name="knob", type=mujoco.mjtJoint.mjJNT_HINGE, axis=[0, 0, 1],
                    range=THANDLE_RANGE, limited=True, stiffness=THANDLE_SPRING, damping=0.05,
                    armature=THANDLE_ARMATURE)  # fmt: skip

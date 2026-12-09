@@ -2,22 +2,27 @@
 Open the cabinet by its T-handle lock with the OnRobot 2FG7: see the knob, grip it on its axis,
 turn it, and pull the door open by it in one grip.
 
-The lock is a black paddle that turns about a key cylinder at its lower end; the cylinder's face is
-a white disc, and its axis is square to the door. One image gives only the direction to the disc;
-the door's plane, from the CAD, gives the distance: the disc's centre is where the camera's ray
-through its pixel meets the plane of the disc's face ("Plane-Constrained Monocular Grasping of a
-T-Handle Cabinet Lock"). The plane's normal is the knob's axis; the paddle's direction in the image
-gives how the fingers turn. No depth: the D455 reads none this close.
+The lock sits on the door's lock-side edge, where the CAD has its knob: a black paddle that turns
+about a key cylinder at its lower end; the cylinder's face is a white disc, and its axis is square
+to the edge. One image gives only the direction to the disc; the edge's plane, from the CAD, gives
+the distance: the disc's centre is where the camera's ray through its pixel meets the plane of the
+disc's face ("Plane-Constrained Monocular Grasping of a T-Handle Cabinet Lock"). The plane's
+normal is the knob's axis; the paddle's direction in the image gives how the fingers turn. No
+depth: the D455 reads none this close. The disc is found with OpenCV: ``HoughCircles``, then an
+ellipse fitted to its outline.
 
-1. **far look**: the camera 45 cm in front of where the CAD has the knob: the disc, the paddle
-2. **near look**: 22 cm in front of what the far look found: the same, again (they must agree)
+1. **far look**: the camera 45 cm from where the CAD has the knob, slanted 30 deg towards the
+   robot (square is out of reach): the disc, the paddle
+2. **near look**: 22 cm square in front of what the far look found: the same, again (they must
+   agree)
 3. **grip**: the fingers on the paddle's ends (the cell's 2FG7 has its fingers mounted outwards,
    33-71 mm: it can't close across the 16 mm paddle, so it grips its 55 mm length), the gripper's
-   axis square to the door; in straight along the axis, close, check the width
+   axis square to the edge; in straight along the axis, close, check the width
 4. **turn** the knob ``TURN`` about its axis (the gripper orbits it: it holds the paddle's middle,
    the axis is at the paddle's end): the latch releases
 5. **open**: pull the door round its hinge to ``MAX_OPEN``, holding the knob all the way: it lets
-   go only there, then backs off straight out and goes home
+   go only there, then backs off straight out and goes home. The edge turns towards the robot as
+   the door opens: the arm follows it easily (the door task grips there for the same reason)
 
 The free moves (home, to the looks, to the grip, home again) are planned by ``planner`` (MoveIt:
 ``team_green_ros``'s ``knob_task``) around the cell; without one they are joint moves. The moves
@@ -48,16 +53,17 @@ from team_solution.hw_client import HardwareClient, HardwareError
 log = logging.getLogger(__name__)
 
 # --- the lock, as the task knows it: our measurements and the CAD. The MuJoCo cell's truth is
-# mujoco_cell.world.THANDLE_*; a test keeps the two the same. Door frame (m): x towards the free
-# edge, y up, z out of the front
-AXIS_DOOR = np.array([0.540, 1.220, 0.1132])  # GUESS: where the knob's axis meets the door
+# mujoco_cell.world.THANDLE_*; a test keeps the two the same. Door frame (m): x out of the lock-side
+# edge, y up, z out of the front. The lock's frame: z its axis (out of the edge), y up
+AXIS_DOOR = np.array([0.605, 1.2255, 0.0375])  # where the axis meets the edge: the CAD's stem
+LOCK_ROT = np.array([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]])  # lock -> door frame
 PLATE_T, GAP = 0.003, 0.008  # the lock's plate on the door; plate -> the paddle's back
 PADDLE_W, PADDLE_L, PADDLE_D = 0.016, 0.055, 0.012  # MEASURED: width, length; GUESS: thickness
 LOW = 0.008  # GUESS: the axis above the paddle's lower end
 DISC_D = 0.0145  # MEASURED: the key cylinder's face, white
-H_FACE = PLATE_T + GAP + PADDLE_D + 0.001  # the door's front -> the disc's face, along the normal
+H_FACE = PLATE_T + GAP + PADDLE_D + 0.001  # the edge -> the disc's face, along the normal
 C_OFF = PADDLE_L / 2 - LOW  # the axis -> the paddle's middle, where the fingers hold it
-TURN = np.radians(90.0)  # GUESS: anticlockwise seen from the front; the latch goes at about 60
+TURN = np.radians(90.0)  # GUESS: its top towards the door's front; the latch goes at about 60
 
 # --- the 2FG7 (team_solution.sim_hw: fingers outwards, an external grip of 33-71 mm)
 TCP_Z = 0.138  # flange -> the middle of the finger pads (mujoco_cell.world.TWOFG_TCP)
@@ -69,9 +75,15 @@ GRIP_DEPTH = 0.007  # the fingertips this far behind the paddle's front: they ho
 # of 12 and stay 16 mm off the door, which they pass over as the knob turns
 
 # --- the looks and the moves
-FAR, NEAR = 0.45, 0.22  # m: camera -> the disc, along the door's normal
+FAR, NEAR = 0.45, 0.22  # m: camera -> the disc
+# the far look is slanted towards the robot (the door's front) by this: square to the edge, 45 cm
+# out, is beyond the UR20's reach (1 m beside the cabinet). Within MAX_VIEW
+FAR_SLANT = np.radians(30)
 AGREE = 0.010  # m: the near look may move the knob this far from the far look's, no further
 PRE = 0.08  # m: the paddle's front -> the fingertips, before going in
+# the gripper comes in turned this far from the knob's axis towards the robot (about the paddle's
+# length: the fingers still close on its ends). Square to the edge, the wrist is out of reach
+APPROACH = np.radians(25)
 IN_STEP = 0.01  # m between waypoints of the straight moves
 TURN_STEP = np.radians(5)
 SWING_STEP = 2.0  # deg
@@ -81,7 +93,7 @@ LEAVE = 0.12  # m straight out of the knob after letting go
 SPEED, SLOW = 0.6, 0.12  # rad/s: free moves, moves in contact
 # IK seeds, from mujoco_cell.knob_plan's search: the arm shape that keeps the most clearance
 # through the grip, the turn and the whole swing
-GRIP_SEED = [0.88, -1.21, 1.69, -0.48, 0.88, 1.57]
+GRIP_SEED = [0.79, -0.48, 0.81, -3.48, 0.35, 4.71]
 ROLL = 1.0  # +1: the fingers close along the paddle pointing up (its far end); -1: down
 # --- perception
 SCALE_TOL = 0.15  # the disc's size may be this far off what its distance predicts
@@ -94,16 +106,38 @@ ROI = 0.06  # m round where the disc is expected, searched in the image
 
 
 def door_plane(cell: DoorCell, deg: float = 0.0) -> tuple[np.ndarray, float, np.ndarray]:
-    """The door's front at the lock: unit normal ``n`` (out, towards the robot), ``d`` (``n.P = d``
-    for its points), and its up ``g`` (base frame)."""
+    """The door's lock-side edge at the lock: unit normal ``n`` (out of the edge: the knob's
+    axis), ``d`` (``n.P = d`` for its points), and its up ``g`` (base frame)."""
     _, r = cell.door_frame(deg)
-    n = r[:, 2]
-    return n, float(n @ cell.door_point(AXIS_DOOR, deg)), r[:, 1]
+    n = r @ LOCK_ROT[:, 2]
+    return n, float(n @ cell.door_point(AXIS_DOOR, deg)), r @ LOCK_ROT[:, 1]
 
 
 def nominal_disc(cell: DoorCell) -> np.ndarray:
     """Where the CAD has the disc's centre (base frame)."""
-    return cell.door_point(AXIS_DOOR + [0.0, 0.0, H_FACE])
+    return cell.door_point(AXIS_DOOR + LOCK_ROT @ [0.0, 0.0, H_FACE])
+
+
+def front(cell: DoorCell, deg: float = 0.0) -> np.ndarray:
+    """The door's front (base frame): towards the robot when shut."""
+    return cell.door_frame(deg)[1][:, 2]
+
+
+def far_view(cell: DoorCell) -> np.ndarray:
+    """The far look's direction from the knob to the camera: out of the edge, slanted
+    ``FAR_SLANT`` towards the door's front (the robot)."""
+    n, _, _ = door_plane(cell)
+    return np.cos(FAR_SLANT) * n + np.sin(FAR_SLANT) * front(cell)
+
+
+def way_in(cell: DoorCell, a, angle: float = APPROACH) -> np.ndarray:
+    """The gripper's way in, from the knob out (unit, base frame): the knob's axis turned
+    ``angle`` about the paddle's length ``a``, towards the door's front."""
+    n, _, _ = door_plane(cell)
+    out = rotvec_to_matrix(np.asarray(a) * angle) @ n
+    if out @ front(cell) < 0:
+        out = rotvec_to_matrix(-np.asarray(a) * angle) @ n
+    return out
 
 
 def frame_of(x, z, p) -> np.ndarray:
@@ -118,7 +152,7 @@ def frame_of(x, z, p) -> np.ndarray:
 
 
 def look_pose(target, n, up, dist: float, t_flange_cam) -> np.ndarray:
-    """Flange pose (4x4) that puts the camera ``dist`` in front of ``target`` along ``n``,
+    """Flange pose (4x4) that puts the camera ``dist`` from ``target`` along ``n`` (unit),
     looking at it (its optical axis along ``-n``), the image upright (``up``)."""
     t_cam = frame_of(np.cross(-np.asarray(up), -np.asarray(n)), -np.asarray(n),
                      np.asarray(target) + dist * np.asarray(n))  # fmt: skip
@@ -127,8 +161,8 @@ def look_pose(target, n, up, dist: float, t_flange_cam) -> np.ndarray:
 
 
 def tool_pose(tcp, n, a) -> np.ndarray:
-    """Flange pose (4x4) for the 2FG7's TCP at ``tcp``, its axis into the door (``-n``), the
-    fingers closing along ``a`` (in the door's plane)."""
+    """Flange pose (4x4) for the 2FG7's TCP at ``tcp``, its axis along ``-n`` (in), the
+    fingers closing along ``a``."""
     t = frame_of(a, -np.asarray(n), tcp)
     t[:3, 3] -= TCP_Z * t[:3, 2]
     return t
@@ -188,13 +222,13 @@ def lock_shapes(cell: DoorCell, cabinet=None, deg: float = 0.0) -> dict:
     c = cell if cabinet is None else cell.moved(np.asarray(cabinet, float))
     origin, r = c.door_frame(deg)
     size = np.array([0.050, 0.110, H_FACE])
-    centre = AXIS_DOOR + [0.0, C_OFF, H_FACE / 2]
-    return {"lock": Box(size, origin + r @ centre, r)}
+    centre = AXIS_DOOR + LOCK_ROT @ [0.0, C_OFF, H_FACE / 2]
+    return {"lock": Box(size, origin + r @ centre, r @ LOCK_ROT)}
 
 
 def without_rocker(scene):
-    """``scene`` (``CellScene``) with the CAD's rocker knob taken off the door: our lock is the
-    T-handle on its front."""
+    """``scene`` (``CellScene``) with the CAD's rocker knob taken off the door's edge: our lock,
+    the T-handle, is there instead (``lock_shapes``)."""
     import dataclasses
 
     v, f = scene.door
@@ -226,105 +260,91 @@ def ray_plane(u: float, v: float, k: dict, t_base_cam, n, d: float):
     return o + s * r, s, r
 
 
-def _gray(color: np.ndarray) -> np.ndarray:
-    return np.asarray(color[..., :3], float) @ [0.299, 0.587, 0.114]
-
-
-def _otsu(values: np.ndarray) -> float:
-    """The level that best splits ``values`` (0-255) in two (Otsu)."""
-    hist = np.bincount(np.clip(values, 0, 255).astype(int).ravel(), minlength=256).astype(float)
-    p = hist / max(hist.sum(), 1.0)
-    w0, mu = np.cumsum(p), np.cumsum(p * np.arange(256))
-    between = (mu[-1] * w0 - mu) ** 2 / np.maximum(w0 * (1 - w0), 1e-12)
-    return float(np.argmax(between))
-
-
-def _fill(mask: np.ndarray, seed: tuple[int, int]) -> np.ndarray:
-    """The 4-connected part of ``mask`` that holds ``seed`` (row, col)."""
-    region = np.zeros_like(mask)
-    region[seed] = mask[seed]
-    while True:
-        grown = region.copy()
-        grown[1:] |= region[:-1]
-        grown[:-1] |= region[1:]
-        grown[:, 1:] |= region[:, :-1]
-        grown[:, :-1] |= region[:, 1:]
-        grown &= mask
-        if (grown == region).all():
-            return region
-        region = grown
-
-
-def _shape(region: np.ndarray):
-    """Centre (u, v), semi-axes (big, small) and the big axis's direction of a blob, from its
-    moments: for a filled ellipse the variance along an axis is a quarter of its square."""
-    v, u = np.nonzero(region)
-    c = np.array([u.mean(), v.mean()])
-    vals, vecs = np.linalg.eigh(np.cov(np.vstack([u, v])))
-    return c, 2 * np.sqrt(np.maximum(vals[::-1], 0)), vecs[:, 1]
-
-
 def find_disc(color: np.ndarray, uv, r_px: float, half: int) -> dict | None:
     """
-    The white disc near pixel ``uv``, about ``r_px`` in radius, searched ``half`` px either side:
-    a bright blob (brighter than the mid-tones: Otsu over the window), the nearest to ``uv`` of
-    the right size that is round (an ellipse, if seen at an angle). Centre and radius from its
-    moments, to a fraction of a pixel. ``None`` if there is none. numpy only.
+    The white disc near pixel ``uv``, about ``r_px`` in radius, searched ``half`` px either side.
+    OpenCV: ``HoughCircles`` (radius 0.7-1.3 ``r_px``) gives the candidates, bright inside; the
+    best fits the expected radius and lies nearest ``uv``. Its centre is then refined to a fraction
+    of a pixel by an ellipse (``fitEllipse``) fitted to the disc's outline (at a slant it is an
+    ellipse, whose centre is the better estimate). ``None`` if there is none.
     """
+    import cv2
+
     h, w = color.shape[:2]
     x0, y0 = max(0, int(uv[0] - half)), max(0, int(uv[1] - half))
     x1, y1 = min(w, int(uv[0] + half)), min(h, int(uv[1] + half))
     if x1 - x0 < 8 or y1 - y0 < 8:
         return None
-    gray = _gray(color[y0:y1, x0:x1])
-    thr = _otsu(gray)
-    mask = gray > max(thr, 0.5 * (thr + gray.max()))  # the disc is the brightest thing there
-    for _ in range(6):  # the bright blobs nearest uv, until one fits
-        vs, us = np.nonzero(mask)
-        if len(us) == 0:
-            return None
-        i = int(np.argmin(np.hypot(us + x0 - uv[0], vs + y0 - uv[1])))
-        blob = _fill(mask, (vs[i], us[i]))
-        mask &= ~blob
-        area = int(blob.sum())
-        if not 0.3 < area / (np.pi * r_px**2) < 2.5 or area < 12:
-            continue
-        c, (big, small), _ = _shape(blob)
-        full = area / (np.pi * big * small)  # 1: a filled ellipse
-        if small / big > 0.6 and 0.8 < full < 1.2:
-            r = float(np.sqrt(big * small))
-            return {"u": c[0] + x0, "v": c[1] + y0, "r": r, "axes": (big, small),
-                    "brightness": float(gray[blob].mean())}  # fmt: skip
-    return None
+    gray = cv2.cvtColor(np.ascontiguousarray(color[y0:y1, x0:x1, :3]), cv2.COLOR_RGB2GRAY)
+    blur = cv2.medianBlur(gray, 3 if r_px < 12 else 5)
+    found = cv2.HoughCircles(blur, cv2.HOUGH_GRADIENT, dp=1, minDist=max(4.0, 3 * r_px),
+                             param1=100, param2=max(6, int(0.6 * r_px)),
+                             minRadius=max(2, int(0.7 * r_px)),
+                             maxRadius=int(np.ceil(1.3 * r_px)) + 1)  # fmt: skip
+    if found is None:
+        return None
+    best = None
+    for cu, cv_, r in found[0]:
+        yy, xx = np.ogrid[: gray.shape[0], : gray.shape[1]]
+        dist = np.hypot(xx - cu, yy - cv_)
+        inside, ring = gray[dist < 0.6 * r], gray[(dist > 1.3 * r) & (dist < 1.8 * r)]
+        if inside.size == 0 or ring.size == 0 or inside.mean() < ring.mean() + 40:
+            continue  # not a bright disc on something darker
+        score = abs(np.log(r / r_px)) + np.hypot(cu + x0 - uv[0], cv_ + y0 - uv[1]) / half
+        if best is None or score < best[0]:
+            best = (score, cu, cv_, r, float(inside.mean()), float(ring.mean()))
+    if best is None:
+        return None
+    _, cu, cv_, r, bright, dark = best
+    # the outline: the disc's pixels, brighter than half-way to its surround, round the centre
+    k = int(np.ceil(1.8 * r))
+    xa, ya = max(0, int(cu) - k), max(0, int(cv_) - k)
+    patch = gray[ya : int(cv_) + k + 1, xa : int(cu) + k + 1]
+    mask = (patch > (bright + dark) / 2).astype(np.uint8)
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    near = [c for c in contours if len(c) >= 6
+            and cv2.pointPolygonTest(c, (float(cu - xa), float(cv_ - ya)), False) >= 0]  # fmt: skip
+    if near:
+        (eu, ev), axes, _ = cv2.fitEllipse(max(near, key=cv2.contourArea))
+        if min(axes) / max(axes) > 0.6:
+            cu, cv_, r = eu + xa, ev + ya, float(np.sqrt(axes[0] * axes[1])) / 2
+    return {"u": float(cu + x0), "v": float(cv_ + y0), "r": float(r), "brightness": bright}
 
 
 def find_paddle(color: np.ndarray, disc: dict, len_px: float) -> np.ndarray | None:
     """
     The paddle's direction in the image (unit (du, dv)), from the disc towards its far end: the
-    dark blob that holds the disc, its long axis (moments). ``None`` if none is found. numpy only.
+    dark blob that holds the disc (OpenCV: threshold, ``connectedComponents``), its long side
+    (``minAreaRect``). ``None`` if none is found.
     """
+    import cv2
+
     h, w = color.shape[:2]
     half = int(1.3 * len_px)
     x0, y0 = max(0, int(disc["u"] - half)), max(0, int(disc["v"] - half))
     x1, y1 = min(w, int(disc["u"] + half)), min(h, int(disc["v"] + half))
-    gray = _gray(color[y0:y1, x0:x1])
+    gray = cv2.cvtColor(np.ascontiguousarray(color[y0:y1, x0:x1, :3]), cv2.COLOR_RGB2GRAY)
     cu, cv_ = disc["u"] - x0, disc["v"] - y0
-    yy, xx = np.mgrid[0 : gray.shape[0], 0 : gray.shape[1]]
+    yy, xx = np.ogrid[: gray.shape[0], : gray.shape[1]]
     dist = np.hypot(xx - cu, yy - cv_)
     # the paddle is the darkest thing round the disc: its level from a ring just outside the disc
     ring = gray[(dist > 1.3 * disc["r"]) & (dist < 1.8 * disc["r"])]
     if ring.size == 0:
         return None
-    mask = (gray < np.percentile(ring, 25) + 25) | (dist < 1.2 * disc["r"] + 1)
-    blob = _fill(mask, (int(round(cv_)), int(round(cu))))
-    if blob.sum() > 6 * len_px**2:  # leaked into the dark door: no paddle outline
+    mask = ((gray < np.percentile(ring, 25) + 25) | (dist < 1.2 * disc["r"] + 1)).astype(np.uint8)
+    _, labels = cv2.connectedComponents(mask, connectivity=4)
+    lab = labels[int(round(cv_)), int(round(cu))]
+    ys, xs = np.nonzero(labels == lab)
+    if lab == 0 or len(xs) > 6 * len_px**2:  # none, or leaked into the dark door: no outline
         return None
-    c, (big, _), d = _shape(blob)
-    if 2 * big < 0.6 * len_px:  # big: half its length / sqrt(3) * 2 for a bar; roughly
+    (rcx, rcy), (rw, rh), ang = cv2.minAreaRect(np.column_stack([xs, ys]).astype(np.float32))
+    if max(rw, rh) < 0.6 * len_px:
         return None
-    if d @ (c - [cu, cv_]) < 0:  # from the disc towards the paddle's middle
+    t = np.radians(ang if rw >= rh else ang + 90.0)
+    d = np.array([np.cos(t), np.sin(t)])
+    if d @ [rcx - cu, rcy - cv_] < 0:  # from the disc towards the paddle's middle
         d = -d
-    return d / np.linalg.norm(d)
+    return d
 
 
 @dataclass
@@ -417,7 +437,7 @@ class Plan:
 
 
 def plan(cell: DoorCell, disc, along, seed=None, end_deg: float = MAX_OPEN,
-         roll: float = ROLL) -> Plan:  # fmt: skip
+         roll: float = ROLL, angle: float = APPROACH) -> Plan:  # fmt: skip
     """
     The grip, the turn, the swing and the way out, for the knob's disc at ``disc`` with the paddle
     along ``along`` (base frame; from a look), the door's hinge from ``cell``. Each move continues
@@ -425,10 +445,11 @@ def plan(cell: DoorCell, disc, along, seed=None, end_deg: float = MAX_OPEN,
     """
     n, _, _ = door_plane(cell)
     a = np.asarray(along, float)
-    axis = np.asarray(disc) - H_FACE * n  # the knob's axis at the door's front
+    axis = np.asarray(disc) - H_FACE * n  # the knob's axis at the door's edge
+    way = way_in(cell, a, angle)
     grip = grip_point(disc, n, a)
-    t_grip = tool_pose(grip, n, roll * a)
-    t_pre = tool_pose(grip + (PRE + PADDLE_D / 2) * n, n, roll * a)
+    t_grip = tool_pose(grip, way, roll * a)
+    t_pre = tool_pose(grip + (PRE + PADDLE_D / 2) * way, way, roll * a)
     pre = _solve(t_pre, seed or GRIP_SEED, "in front of the knob")
     approach = _chain(line(t_pre, t_grip), pre, "in to the knob")
     turns = [about(axis, n, s) @ t_grip for s in np.r_[np.arange(TURN_STEP, TURN, TURN_STEP), TURN]]
@@ -436,10 +457,9 @@ def plan(cell: DoorCell, disc, along, seed=None, end_deg: float = MAX_OPEN,
     held = turns[-1]
     angles = [float(x) for x in np.r_[np.arange(SWING_STEP, end_deg, SWING_STEP), end_deg]]
     swing = _chain([door_motion(cell, x) @ held for x in angles], turn[-1], "opening the door")
-    n_open, _, _ = door_plane(cell, end_deg)
     out = door_motion(cell, end_deg) @ held
     away = out.copy()
-    away[:3, 3] += LEAVE * n_open
+    away[:3, 3] -= LEAVE * out[:3, 2]  # back along the gripper's axis
     leave = _chain(line(out, away), swing[-1], "off the knob")
     return Plan(pre, approach, turn, swing, angles, leave, {"pre": t_pre[:3, 3], "grip": grip})
 
@@ -496,7 +516,7 @@ def open_by_knob(hw, cell: DoorCell, *, cabinet=None, planner: Planner | None = 
     # 1. far look: where the CAD has the knob
     guess = nominal_disc(cell)
     t_fc = _hand_eye(hw)
-    q_far = _solve(look_pose(guess, n, up, FAR, t_fc), GRIP_SEED, "the far look")
+    q_far = _solve(look_pose(guess, far_view(cell), up, FAR, t_fc), GRIP_SEED, "the far look")
     confirm("to the far look")
     _go(hw, planner, q_far, 0.0, fast, "far look")
     far = _see(hw, cell, guess, viz)

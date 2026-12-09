@@ -159,8 +159,9 @@ def test_the_3d_view_records_a_run(tmp_path):
 
 
 def test_the_knob_detector_finds_the_white_disc_and_the_paddle_to_a_fraction_of_a_pixel():
-    """numpy only (the hardware PC, the ROS container): a grey plate, the black paddle turned
-    20 deg, the white disc at its lower end, seen at a slant (an ellipse)."""
+    pytest.importorskip("cv2", reason="`make install`: opencv-python-headless")
+    """OpenCV: a grey plate, the black paddle turned 20 deg, the white disc at its lower end,
+    seen at a slant (an ellipse)."""
     from team_solution import knob
 
     h, w = 400, 500

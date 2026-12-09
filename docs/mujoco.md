@@ -226,30 +226,39 @@ hw.gripper("close")  # suction on (tool output 0); "open": off
 ## Opening by the knob with the 2FG7
 
 The cell can also be built with our cabinet's real lock and the OnRobot 2FG7 instead of the
-CAD's rocker and the ECBPi (`--knob`). The lock is a T-handle on the door's front: a black paddle
-(16 × 55 mm) that turns about a key cylinder at its lower end, with the axis square to the door.
-The cylinder's face is a white disc (14.5 mm). `team_solution/knob.py` opens the door by it,
-following "Plane-Constrained Monocular Grasping of a T-Handle Cabinet Lock":
+CAD's rocker plate and the ECBPi (`--knob`). The lock is a T-handle where the CAD has its knob:
+on the door's lock-side edge, 1245 mm up and 37.5 mm deep, its axis square to the edge. It is a
+black paddle (16 × 55 mm) that turns about a key cylinder at its lower end. The cylinder's face
+is a white disc (14.5 mm). `team_solution/knob.py` opens the door by it, following
+"Plane-Constrained Monocular Grasping of a T-Handle Cabinet Lock":
 
-1. **Far look, 45 cm:** the camera looks at where the CAD has the knob. The disc's centre is
-   where the camera's ray through its pixel (intrinsics, hand-eye, the flange pose of the
-   frame) meets the door's plane from the CAD, moved out to the disc's face. No depth is used:
-   the D455 reads none this close. Checks: the disc's size must fit its distance (±15 %), the
-   view at most 35° off square, the paddle within 15° of upright.
-2. **Near look, 22 cm:** in front of what the far look found, the same again. The two must
-   agree within 1 cm.
-3. **Grip:** 8 cm in front of the knob (free move), then straight in along the knob's axis. The
-   fingers close on the paddle's **ends**: the cell's 2FG7 has its fingers mounted outwards
-   (33–71 mm), so it can't close across the 16 mm paddle. It must stop at 55 ± 1.5 mm with
-   `grip_detected`, or the task backs out.
-4. **Turn** the knob 90° anticlockwise, seen from the front. The gripper orbits the axis,
-   because it holds the paddle's middle and the axis is at its end. The latch releases at 60°.
+1. **Far look, 45 cm:** at where the CAD has the knob, slanted 30° towards the robot. Square to
+   the edge at 45 cm is 1 m beside the cabinet, out of the UR20's reach. OpenCV finds the disc:
+   `HoughCircles` gives candidates, and `fitEllipse` on its outline gives a sub-pixel centre.
+   The disc's centre is where the camera's ray through that pixel meets the edge's plane from
+   the CAD, moved out to the disc's face. The ray uses the intrinsics, the hand-eye, and the
+   flange pose of the frame. No depth is used: the D455 reads none this close. Checks:
+   - the disc's size must fit its distance (±15 %);
+   - the view at most 35° off square;
+   - the paddle within 15° of upright (threshold, `connectedComponents`, `minAreaRect`).
+2. **Near look, 22 cm:** square to the edge, in front of what the far look found. The two looks
+   must agree within 1 cm.
+3. **Grip:** in front of the knob (free move), then straight in. The fingers close on the
+   paddle's **ends**: the cell's 2FG7 has its fingers mounted outwards (33–71 mm), so it can't
+   close across the 16 mm paddle. It must stop at 55 ± 1.5 mm with `grip_detected`, or the task
+   backs out. The gripper comes in turned 25° towards the robot about the paddle's length; it
+   still closes on the same ends. Square in, the wrist is out of reach.
+4. **Turn** the knob 90°, its top towards the door's front, exactly about its axis. The gripper
+   orbits it, because it holds the paddle's middle and the axis is at its end. The latch
+   releases at 60°.
 5. **Pull the door open to 90°** round the hinge, holding the knob all the way: the fingers let
-   go only there. Then straight out 12 cm, and home.
+   go only there. The edge turns towards the robot as the door opens, so the arm follows it
+   easily; the door task grips the edge for the same reason. Then back 12 cm along the
+   gripper's axis, and home.
 
 ```bash
 make mujoco-knob                                   # one window: the cell + the task
-make mujoco-knob MUJOCO_ARGS="--knob 0.02 -0.015"  # the knob 2.5 cm from where the task thinks
+make mujoco-knob MUJOCO_ARGS="--knob 0.02 -0.015"  # the knob 2 cm to the front, 1.5 cm lower
 make knob-plan                                     # how close each move comes to the cell, itself
 make mujoco-knob-cell                              # or: terminal 1, the cell (http://localhost:8081)
 make ros-mujoco                                    # terminal 2, MoveIt (headless: add rviz:=false)
@@ -257,15 +266,19 @@ make knob-moveit URL=http://localhost:8081         # terminal 3, the task, free 
 make knob URL=http://localhost:8080 KNOB_ARGS="--confirm --scale 0.1"   # the robot: YOUR SLOT
 ```
 
+The ROS image needs OpenCV: run `make ros-setup` once to rebuild it. `make install` adds
+`opencv-python-headless` to the venv.
+
 **MoveIt** (`team_green_ros`'s `knob_task`) plans the free moves around the cell: home, both
 looks, in front of the knob, and home with the door open. Its scene has the door without the
 CAD's rocker, the lock, and the 2FG7 and D455 on the flange. It also has a ceiling at 1.58 m,
 under the server's 1.6 m workspace: once, MoveIt's way home went over the top to 1.601 m, and
 the server refused it. The moves in contact (in, the turn, the pull, out) are this task's
 straight lines and arcs. `make knob-plan` checks them: every move keeps 1.5 cm from the cell
-and from the arm itself. The fingertips pass 1.5 cm over the door while the knob turns, which
-is why they hold only the paddle's front 7 mm. In the cell it found the knob within 0.05 mm
-(also moved 2.5 cm), gripped at 55 mm, turned it 90° and pulled the door to 90.0°.
+and from the arm itself. While holding the knob, the fingertips keep 1.2 cm off the door's
+edge, checked at 1 cm: they move with the door, so that gap doesn't close. In the cell, the
+camera found the knob within 0.3 mm, also when moved 2.5 cm. The task gripped it at 55 mm,
+turned it 90° and pulled the door to 90.0°, also with MoveIt.
 
 In the cell, the fingers grip only if the paddle is really between them: lined up with the
 closing direction within 15°, inside both fingers, and at least 4 mm of each pad on it. Then the
@@ -273,13 +286,13 @@ knob is welded to the tool and turns, and the door swings with it. `state()["doo
 says so. Otherwise the fingers close to 33 mm on nothing.
 
 **Before the robot:** these are guesses, so measure them:
-- where the knob is on the door (`AXIS_DOOR`), the paddle's thickness and its gap to the plate;
+- the paddle's thickness and its gap to the plate;
 - which way the knob turns and how far (`TURN`);
 - the grip force it needs (`GRIP_FORCE`);
-- the 2FG7's finger length (`TWOFG_*`, `TCP_Z`).
+- the 2FG7's finger length and width (`TWOFG_*`, `TCP_Z`).
 
-The detector (numpy only) is tuned on rendered images. Take D455 frames of the real knob at 45
-and 22 cm before trusting it.
+The detector is tuned on rendered images. Take D455 frames of the real knob at 45 and 22 cm
+before trusting it.
 
 ## What it does and doesn't do
 

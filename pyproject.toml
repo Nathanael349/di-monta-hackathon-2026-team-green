@@ -12,6 +12,7 @@ dependencies = [
     "numpy>=1.26",
     "pillow>=10.0",           # sim_hw: replay recorded frames
     "pyyaml>=6.0",            # sim_hw: points / limits files from the hardware PC
+    "opencv-python-headless>=4.8",  # knob: the white disc (HoughCircles, fitEllipse)
     "scipy>=1.11",            # cabinet: nearest points for ICP
     # add what you need, with a lower bound
 ]

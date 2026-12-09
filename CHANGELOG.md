@@ -5,13 +5,14 @@ Newest first. One line per change that matters to a teammate or the jury.
 ## [Unreleased]
 
 - Open the door by its knob with the OnRobot 2FG7: `make mujoco-knob` (`team_solution/knob.py`).
-  The wrist D455 finds the T-handle's white disc. Its pixel's ray meets the door's plane from the
-  CAD, so no depth is needed: 0.05 mm in the cell, also with the knob 2.5 cm off. The fingers
-  grip the paddle's ends on its axis, turn it 90° and pull the door to 90° without letting go.
-  MoveIt plans the free moves (`make knob-moveit`, ROS node `knob_task`), with a ceiling under
-  the server's 1.6 m limit. `make knob-plan` checks the contact moves keep 1.5 cm. The cell
-  gets the lock and the gripper with `--knob` (`make mujoco-knob-cell`).
-
+  The T-handle is on the door's lock-side edge, where the CAD has its knob. The wrist D455 finds
+  its white disc with OpenCV (`HoughCircles`, `fitEllipse`), and the ray through that pixel
+  meets the edge's plane from the CAD, so no depth is needed: 0.3 mm in the cell, also with the
+  knob 2.5 cm off. The fingers grip the paddle's ends, turn it 90° about its axis, and pull the
+  door to 90° without letting go. MoveIt plans the free moves (`make knob-moveit`, ROS node
+  `knob_task`; the image needs OpenCV: `make ros-setup`), with a ceiling under the server's
+  1.6 m limit. `make knob-plan` checks the contact moves. The cell gets the lock and gripper
+  with `--knob`.
 - `make locate LOCATE_ARGS=--planar`: fits the cabinet from a camera close to the door (0.42 m:
   the knob within 2 mm in the cell): only the turn and horizontal shift, and among fits that
   cover the cloud equally the one least moved from the guess. A start that misses no longer

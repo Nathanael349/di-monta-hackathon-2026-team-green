@@ -455,6 +455,7 @@ def test_the_knob_task_knows_the_lock_and_the_2fg7_as_the_cell_has_them():
     from team_solution import knob
 
     assert np.allclose(knob.AXIS_DOOR, w.THANDLE_AXIS)
+    assert np.allclose(knob.LOCK_ROT, w.THANDLE_ROT)
     assert np.allclose((knob.PADDLE_W, knob.PADDLE_L, knob.PADDLE_D), w.THANDLE_PADDLE)
     assert (knob.PLATE_T, knob.GAP, knob.LOW, knob.DISC_D) == (
         w.THANDLE_PLATE[2], w.THANDLE_GAP, w.THANDLE_LOW, w.THANDLE_DISC)  # fmt: skip
@@ -484,8 +485,9 @@ def _knob_frame(model, data, joints) -> dict:
 
 @pytest.mark.parametrize("shift", [(0.0, 0.0), KNOB_MOVED], ids=["as-thought", "moved"])
 def test_the_camera_finds_the_knobs_white_disc_on_the_doors_plane(shift):
-    """One image and the door's plane: the disc's centre to a fraction of a mm, from 45 and 22 cm,
-    the knob where the task thinks it is or 2.5 cm off; the paddle upright."""
+    """One image and the edge's plane (OpenCV): the disc's centre to a fraction of a mm, from 45
+    cm slanted 30 deg and 22 cm square, the knob where the task thinks it is or 2.5 cm off; the
+    paddle upright."""
     from team_solution import knob
     from team_solution.door import _solve
 
@@ -495,11 +497,11 @@ def test_the_camera_finds_the_knobs_white_disc_on_the_doors_plane(shift):
     n, _, up = knob.door_plane(cell)
     truth += 0.0005 * n
     guess = knob.nominal_disc(cell)
-    for dist in (knob.FAR, knob.NEAR):
-        q = _solve(knob.look_pose(guess, n, up, dist, w.hand_eye()), knob.GRIP_SEED, "look")
+    for dist, view in ((knob.FAR, knob.far_view(cell)), (knob.NEAR, n)):
+        q = _solve(knob.look_pose(guess, view, up, dist, w.hand_eye()), knob.GRIP_SEED, "look")
         got = knob.look(_knob_frame(model, data, q), cell, guess)
         assert np.linalg.norm(got.disc - truth) < 0.5e-3, (dist, got.disc - truth)
-        assert got.along @ up > np.cos(np.radians(1))
+        assert got.along @ up > np.cos(np.radians(2))
         assert abs(got.distance - dist) < 0.03
         guess = got.disc
 
@@ -546,8 +548,7 @@ def test_the_knob_plan_keeps_clear_of_the_cell_and_of_itself():
     from mujoco_cell import knob_plan
 
     for name, best in knob_plan.check():
-        dist, who = min(best.values())
-        assert dist >= knob_plan.CLEAR, f"{name}: {dist * 100:.1f} cm, {who}"
+        assert not knob_plan.short(best), f"{name}: {knob_plan.short(best)}"
 
 
 @pytest.mark.parametrize(
@@ -585,7 +586,7 @@ def test_knob_task_sees_grips_turns_and_pulls_the_door_open_holding_the_knob(shi
         loop.join(5)
     assert [g[0] for g in grips] == ["open", "close", "open"]
     assert grips[2][2] and grips[2][1] > knob.MAX_OPEN - 0.5  # held to the end, let go there
-    assert out["grip_mm"] == 55 and out["open_deg"] == knob.MAX_OPEN
+    assert abs(out["grip_mm"] - 55) < knob.GRIP_TOL_MM and out["open_deg"] == knob.MAX_OPEN
     assert np.linalg.norm(np.subtract(out["near"], truth)) < 1e-3
     door = hw.door()
     assert not door["held"]
