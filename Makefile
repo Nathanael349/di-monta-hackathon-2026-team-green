@@ -5,7 +5,7 @@ URL  ?= http://localhost:8080
 .PHONY: help install check lint format test run dry-run gui sim sim-dry-run update-hw hooks clean
 .PHONY: ros-setup ros-image ros-build ros-shell ros-up ros-down ros-test ros-sim ros-run ros-clean
 .PHONY: install-sim mujoco-model mujoco mujoco-headless mujoco-door ros-mujoco door door-cell door-plan
-.PHONY: door-moveit locate install-viz sweep collect
+.PHONY: door-moveit locate install-viz sweep collect collect-moving
 
 # make door: DOOR_ARGS="--confirm --scale 0.1" (ask before each stage, 10 % speed)
 DOOR_ARGS ?=
@@ -45,6 +45,7 @@ help:
 	@echo "make door-moveit URL=...   the same, free moves planned by MoveIt (make ros-mujoco first)"
 	@echo "make locate URL=...  find the cabinet from where the arm is (LOCATE_ARGS=\"--near --push\")"
 	@echo "make collect URL=... record frames along po1 -> po2 (GUI points), no fit"
+	@echo "make collect-moving URL=...  the same, one slow move, frames all the way"
 	@echo "make sweep URL=...   the same, then the cabinet from all frames"
 	@echo "                    add --viz web to LOCATE_ARGS / DOOR_ARGS: a live 3D view on :9090"
 	@echo "                    (make install-viz first)"
@@ -94,6 +95,9 @@ sweep:
 
 collect:
 	$(BIN)/python -m team_solution.sweep --url $(URL) --no-fit $(SWEEP_ARGS)
+
+collect-moving:
+	$(BIN)/python -m team_solution.sweep --url $(URL) --no-fit --continuous $(SWEEP_ARGS)
 
 gui:
 	python3 -m webbrowser -t "$(URL)"
