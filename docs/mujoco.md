@@ -169,7 +169,7 @@ live: the arm (from its joints, 10 times a second, with the tool's shapes), the 
 took each look with its colour and depth images, the depth cloud, the cabinet where the CAD has
 it (grey) and where the fit put it (green, door blue, knob yellow), each stage's cup path, the
 fit's numbers (rms, inliers, shift from the CAD, overlay agreement) and the log. Install it once
-(`make install-viz`: `rerun-sdk`, needs internet and numpy 2), then:
+(`make install-viz`: `rerun-sdk` 0.39 or newer, needs internet), then:
 
 ```bash
 make locate LOCATE_ARGS="--viz web"                  # open http://localhost:9090
