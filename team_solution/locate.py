@@ -84,11 +84,11 @@ def cloud_of(frames: list[dict]) -> np.ndarray:
     return cabinet.voxel_down(np.vstack([cabinet.depth_cloud(f) for f in frames]))
 
 
-def fit(frames, cad, cell, t0=None, near=None, guess=None, wide=False) -> dict:
+def fit(frames, cad, cell, t0=None, near=None, guess=None, wide=False, planar=False) -> dict:
     """The cabinet in ``frames``: ``{"t", "rms", "inliers", "shift", "accepted", "knob"}``."""
     cloud = cloud_of(frames)
     t, rms, frac = cabinet.fit_cabinet(cloud, cad, cell, t0=t0, near=near, guess=guess,
-                                       wide=wide)  # fmt: skip
+                                       wide=wide, planar=planar)  # fmt: skip
     try:
         check_range(cell, t)
         accepted = ""
@@ -231,6 +231,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="where you think the cabinet is against the CAD (door.cabinet_offset): "
                          "ICP starts there")  # fmt: skip
     ap.add_argument("--wide", action="store_true", help="search +-30 cm, +-30 deg (slower)")
+    ap.add_argument("--planar", action="store_true",
+                    help="fit only the turn and the horizontal shift (the cabinet on the floor): "
+                         "for a camera close to the door (< 0.6 m)")  # fmt: skip
     ap.add_argument("--near", action="store_true", help="then move close to the knob and refit")
     ap.add_argument("--push", action="store_true", help="then push the knob (implies --near)")
     ap.add_argument("--scale", type=float, default=0.1, help="speed factor: 0.1, 0.5, then 1")
@@ -286,7 +289,7 @@ def run(args, out: Path, viz: Viz | None = None) -> int:
     if args.record:
         record(frames, out / "far", "far")
     guess = cabinet_offset(cell, *args.guess) if args.guess else None
-    far = fit(frames, cad, cell, guess=guess, wide=args.wide)
+    far = fit(frames, cad, cell, guess=guess, wide=args.wide, planar=args.planar)
     report("cabinet, from here", far)
     far["overlay_agree"] = overlay(frames[0], cad, cell, far["t"], out / "overlay_far.png")
     _show(viz, "far", frames, t_fc, far, out / "overlay_far.png")
@@ -303,7 +306,7 @@ def run(args, out: Path, viz: Viz | None = None) -> int:
         frames = capture(hw, args.frames)
         if args.record:
             record(frames, out / "near", "near")
-        near = fit(frames, cad, cell, t0=t, near=knob)
+        near = fit(frames, cad, cell, t0=t, near=knob, planar=args.planar)
         moved = np.linalg.norm(near["knob"] - knob) * 1000
         report(f"cabinet, at the knob (knob moved {moved:.1f} mm from the first fit)", near)
         near["overlay_agree"] = overlay(frames[0], cad, cell, near["t"], out / "overlay_near.png")

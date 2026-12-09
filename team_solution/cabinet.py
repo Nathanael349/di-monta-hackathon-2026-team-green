@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial import cKDTree
 
-from team_solution.geometry import fk_matrix, posture_to_matrix, rotvec_to_matrix
+from team_solution.geometry import fk_matrix, matrix_to_rotvec, posture_to_matrix, rotvec_to_matrix
 from team_solution.scene import CAD_DIR, read_stl
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -149,13 +149,17 @@ def icp(
     iterations=15,
     damping=1.0,
     tree=None,
+    planar=False,
 ):
     """
     Point-to-plane ICP: ``t`` (4x4) such that ``t`` applied to the model fits ``scene``, from
     ``t0``. Pairs further apart than each of ``steps`` (m) are left out, coarse to fine.
     ``damping`` keeps directions the scene doesn't pin down (a flat face slides) near ``t0``.
     Returns ``(t, rms of the inliers, inlier fraction)``. ``tree``: ``cKDTree(model)``, if built.
+    ``planar``: only turn about the vertical and move horizontally (the cabinet stands on the
+    floor): a close view of the flat door can't then tilt or lift it.
     """
+    free = [2, 3, 4] if planar else list(range(6))
     tree = cKDTree(model) if tree is None else tree
     a = np.linalg.inv(t0)  # scene -> model
     rms, frac = np.inf, 0.0
@@ -168,9 +172,10 @@ def icp(
                 raise ValueError(f"ICP: only {ok.sum()} points within {dmax} m of the CAD")
             p, q, n = p[ok], model[i[ok]], model_n[i[ok]]
             r = np.einsum("ij,ij->i", p - q, n)
-            j = np.column_stack([np.cross(p, n), n])  # d r / d (rotation, translation)
-            h = j.T @ j + damping * np.eye(6)
-            x = -np.linalg.solve(h, j.T @ r)
+            j = np.column_stack([np.cross(p, n), n])[:, free]  # d r / d (rotation, translation)
+            h = j.T @ j + damping * np.eye(len(free))
+            x = np.zeros(6)
+            x[free] = -np.linalg.solve(h, j.T @ r)
             da = np.eye(4)
             da[:3, :3], da[:3, 3] = rotvec_to_matrix(x[:3]), x[3:]
             a = da @ a
@@ -181,14 +186,15 @@ def icp(
 
 
 def fit_cabinet(cloud, cad: CabinetCad, cell, t0=None, near=None, radius: float = 0.3,
-                guess=None, wide: bool = False):  # fmt: skip
+                guess=None, wide: bool = False, planar: bool = False):  # fmt: skip
     """
     The cabinet's pose correction ``t`` (real = ``t`` @ CAD placement) from a cloud of the door
     shut, with ``(rms, inlier fraction)``. Without ``t0``: ICP from several starts around
     ``guess`` (4x4, None: the CAD's pose), turned up to +-8 deg, 8 cm nearer and further, the
     best kept; it finds a cabinet up to about 10 cm and 8 deg from the guess. ``wide``: starts
     up to +-30 deg and +-30 cm (slower), for a cell further from the CAD. ``near``: fit only
-    within ``radius`` of this point (base frame), for a close view, from ``t0``.
+    within ``radius`` of this point (base frame), for a close view, from ``t0``. ``planar``:
+    see ``icp``; for a camera close to the door, which sees little more than its flat front.
     """
     door, door_n = cad.door_in_base(cell)
     model, model_n = np.vstack([cad.body, door]), np.vstack([cad.body_n, door_n])
@@ -214,17 +220,35 @@ def fit_cabinet(cloud, cad: CabinetCad, cell, t0=None, near=None, radius: float 
         else:
             shifts, yaws = [out * d for d in STARTS_OUT], STARTS_YAW
         tree = cKDTree(model)
-        fits = [icp(some, model, model_n, _turned(centre, yaw, d) @ g, (0.05, 0.02, 0.01), 8,
-                    tree=tree) for yaw in yaws for d in shifts]  # fmt: skip
-        best = max(fits, key=lambda fit: fit[2])
-        return icp(scene, model, model_n, best[0], (0.01, 0.005), tree=tree)
+        fits = []
+        for yaw in yaws:
+            for d in shifts:
+                try:
+                    fits.append(icp(some, model, model_n, _turned(centre, yaw, d) @ g,
+                                    (0.05, 0.02, 0.01), 8, tree=tree, planar=planar))  # fmt: skip
+                except ValueError:  # a start off the cabinet: the others decide
+                    pass
+        if not fits:
+            raise ValueError("ICP: no start reached the cabinet (--guess, --wide)")
+        # the starts that cover the cloud about as well as the best, refined; a close view of
+        # the flat door fits about as well slid along it: then the least moved from the guess
+        top = max(f[2] for f in fits)
+        done = [icp(scene, model, model_n, f[0], (0.01, 0.005), tree=tree, planar=planar)
+                for f in fits if f[2] >= top - 0.02]  # fmt: skip
+        least = min(f[1] for f in done)
+
+        def moved(f) -> float:
+            d = np.linalg.inv(g) @ f[0]
+            return np.linalg.norm(d[:3, 3]) + 0.5 * np.linalg.norm(matrix_to_rotvec(d[:3, :3]))
+
+        return min((f for f in done if f[1] <= least + 0.0005), key=moved)
     scene = _around(cloud, model, t0, margin=0.15)
     if near is not None:
         near_model = (model @ t0[:3, :3].T + t0[:3, 3]) - near
         keep = np.linalg.norm(near_model, axis=1) < radius + 0.05
         model, model_n = model[keep], model_n[keep]
         scene = scene[np.linalg.norm(scene - near, axis=1) < radius]
-    return icp(scene, model, model_n, t0)
+    return icp(scene, model, model_n, t0, planar=planar)
 
 
 def _turned(centre, yaw_deg: float, shift) -> np.ndarray:
