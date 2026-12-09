@@ -4,6 +4,9 @@ Newest first. One line per change that matters to a teammate or the jury.
 
 ## [Unreleased]
 
+- The knob's OpenCV detection in RViz (`make knob-moveit`): each look the task acts on
+  (`/knob/detection`), the detector live on the wrist camera (`/knob/camera`, `--live-hz`), and
+  markers for the CAD's knob and the detected one (`/knob/markers`).
 - Open the door by its knob with the OnRobot 2FG7: `make mujoco-knob` (`team_solution/knob.py`).
   The T-handle is on the door's lock-side edge, where the CAD has its knob. The wrist D455 finds
   its white disc with OpenCV (`HoughCircles`, `fitEllipse`), and the ray through that pixel

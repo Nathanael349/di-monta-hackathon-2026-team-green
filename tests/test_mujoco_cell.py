@@ -522,11 +522,21 @@ def test_the_camera_finds_the_knobs_white_disc_on_the_doors_plane(shift):
     guess = knob.nominal_disc(cell)
     for dist, view in ((knob.FAR, knob.far_view(cell)), (knob.NEAR, n)):
         q = _solve(knob.look_pose(guess, view, up, dist, w.hand_eye()), knob.GRIP_SEED, "look")
-        got = knob.look(_knob_frame(model, data, q), cell, guess)
+        frame = _knob_frame(model, data, q)
+        got = knob.look(frame, cell, guess)
         assert np.linalg.norm(got.disc - truth) < 0.5e-3, (dist, got.disc - truth)
         assert got.along @ up > np.cos(np.radians(2))  # either way round: up
         assert abs(got.distance - dist) < 0.03
+        # what RViz shows (knob_task): the circle drawn green round the disc's centre
+        img = knob.annotate(frame, cell, guess, got)
+        u, v, r = got.px
+        ring = img[int(v), int(u + r) - 3 : int(u + r) + 4]
+        assert ((ring[:, 1] > 200) & (ring[:, 0] < 100)).any()
+        assert img.shape == frame["color"].shape and not np.shares_memory(img, frame["color"])
         guess = got.disc
+    none, why = knob.detect(frame, cell, guess + 0.2 * up)  # searched 20 cm off: nothing
+    assert none is None and "no white disc" in why
+    assert knob.annotate(frame, cell, guess + 0.2 * up, none, why).shape == frame["color"].shape
 
 
 def test_the_2fg7_grips_the_bar_only_when_it_is_between_its_fingers():

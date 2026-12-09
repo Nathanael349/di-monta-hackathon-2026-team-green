@@ -287,6 +287,21 @@ edge, checked at 1 cm: they move with the door, so that gap doesn't close. In th
 camera found the knob within 0.3 mm, also when moved 2.5 cm. The task gripped it at 18.5 mm,
 turned it 90° and pulled the door to 90°.
 
+**Seeing the detection in RViz:** `make knob-moveit` (with `make ros-mujoco` running) publishes
+what OpenCV found; `plan.rviz` shows it:
+- *Knob detection (task looks)*, `/knob/detection`: the frame of each look the task acts on,
+  with the disc found (green circle and centre), the bar (green line), the search box round
+  where the CAD has the knob (grey box, × at the CAD's position), or why it found nothing (red).
+  The grip is planned from the green disc, not from the CAD: with the knob moved
+  (`--knob 0.02 -0.015`) the × is 25 mm off and the circle is on the disc.
+- *Knob camera (live)*, `/knob/camera`: the same detector on the wrist camera, 2 Hz
+  (`KNOB_ARGS="--live-hz 5"`; 0: off). While gripping, the camera is above the knob and sees
+  no disc.
+- *Knob* markers, `/knob/markers`: the CAD's knob (grey), the looks' disc and bar (green), the
+  live one (yellow), in 3D with the robot.
+
+`knob.annotate(frame, cell, guess, look)` draws the same image without ROS.
+
 In the cell, the fingers grip only if the bar is really between them: across the closing
 direction within 15°, inside both fingers, and at least 4 mm of each pad on it. Then the knob is
 welded to the tool and turns, and the door swings with it. `state()["door"]["held"]` says so.

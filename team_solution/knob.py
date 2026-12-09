@@ -415,6 +415,60 @@ def look(frame: dict, cell: DoorCell, guess, t_flange_cam=None) -> Look:
     return Look(p, along, s, (disc["u"], disc["v"], disc["r"]), float(np.degrees(view)))
 
 
+def detect(frame: dict, cell: DoorCell, guess, t_flange_cam=None) -> tuple[Look | None, str]:
+    """``look``, but a failed check is the reason (``(None, why)``), not an error."""
+    try:
+        return look(frame, cell, guess, t_flange_cam), ""
+    except (DoorError, ValueError) as err:
+        return None, str(err)
+
+
+def annotate(frame: dict, cell: DoorCell, guess, got: Look | None = None, why: str = "",
+             t_flange_cam=None, label: str = "") -> np.ndarray:  # fmt: skip
+    """
+    The frame's colour image (RGB) with what the detector did drawn on it: the search box round
+    where the knob was expected (grey), the disc it found (green circle and centre) and the bar
+    (green line through it), or why it found none (red). For RViz (``knob_task``), or to save.
+    """
+    import cv2
+
+    from team_solution.cabinet import flange_cam as hand_eye
+    from team_solution.cabinet import frame_flange
+
+    img = np.ascontiguousarray(np.asarray(frame["color"])[..., :3]).copy()
+    t_fc = hand_eye(frame) if t_flange_cam is None else np.asarray(t_flange_cam, float)
+    t_bc = frame_flange(frame) @ t_fc
+    k = frame["intrinsics"]
+    grey, green, red = (170, 170, 170), (40, 230, 60), (255, 50, 50)
+    font, lines = cv2.FONT_HERSHEY_SIMPLEX, [label] if label else []
+    s0 = float(np.linalg.norm(np.asarray(guess) - t_bc[:3, 3]))
+    if (np.linalg.inv(t_bc) @ np.r_[guess, 1.0])[2] > 0:  # in front of the camera
+        uv, half = project(guess, t_bc, k), int(k["fx"] * ROI / s0)
+        c = tuple(int(round(x)) for x in uv)
+        cv2.rectangle(img, (c[0] - half, c[1] - half), (c[0] + half, c[1] + half), grey, 1)
+        cv2.drawMarker(img, c, grey, cv2.MARKER_TILTED_CROSS, 12, 1)
+    if got is not None:
+        u, v, r = got.px
+        sh = 16  # sub-pixel drawing: 4 fractional bits
+        cv2.circle(img, (int(u * sh), int(v * sh)), int(r * sh), green, 2, cv2.LINE_AA, 4)
+        cv2.drawMarker(img, (int(round(u)), int(round(v))), green, cv2.MARKER_CROSS, 10, 1)
+        ends = [project(got.disc + e * BAR_L / 2 * got.along, t_bc, k) for e in (-1, 1)]
+        cv2.line(img, *(tuple(int(round(x)) for x in e) for e in ends), green, 2, cv2.LINE_AA)
+        off = 1000 * float(np.linalg.norm(got.disc - nominal_disc(cell)))
+        lines += [f"disc ({u:.1f}, {v:.1f}) px, r {r:.1f} px",
+                  f"{got.distance:.3f} m away, {got.view_deg:.0f} deg off square",
+                  f"{off:.1f} mm from the CAD's knob"]  # fmt: skip
+    else:
+        lines.append(why or "no knob")
+    scale = img.shape[1] / 1280
+    for i, text in enumerate(lines):
+        org = (int(12 * scale), int((30 + 30 * i) * scale))
+        cv2.putText(img, text, org, font, 0.7 * scale, (0, 0, 0), 4, cv2.LINE_AA)
+        cv2.putText(img, text, org, font, 0.7 * scale, green if got is not None else red, 1,
+                    cv2.LINE_AA)  # fmt: skip
+    return img
+
+
 # ---------------------------------------------------------------- the plan
 
 
@@ -489,9 +543,13 @@ def _path(hw, joints, speed: float, what: str) -> None:
     _check(hw.move_path([list(map(float, q)) for q in joints], speed=speed), what)
 
 
-def _see(hw, cell: DoorCell, guess, viz=None) -> Look:
+def _see(hw, cell: DoorCell, guess, viz=None, seen=None) -> Look:
     frame = hw.rgbd()
-    got = look(frame, cell, guess)
+    got, why = detect(frame, cell, guess)
+    if seen is not None:
+        seen(frame, guess, got, why)
+    if got is None:
+        raise DoorError(why)
     if viz is not None and viz.on:
         from team_solution.cabinet import flange_cam as hand_eye
 
@@ -504,14 +562,16 @@ def _see(hw, cell: DoorCell, guess, viz=None) -> Look:
 
 def open_by_knob(hw, cell: DoorCell, *, cabinet=None, planner: Planner | None = None,
                  confirm=None, scale: float = 1.0, end_deg: float = MAX_OPEN,
-                 viz=None) -> dict:  # fmt: skip
+                 viz=None, seen=None) -> dict:  # fmt: skip
     """
     Run it on ``hw`` (``HardwareClient``, or anything with its methods). ``cell``: the CAD's
     poses; ``cabinet`` (4x4): where the cabinet really is, if known (the door's plane comes from
     it). ``planner``: plans the free moves around the cell (MoveIt); the contact moves are this
     module's lines and arcs either way. ``confirm(step)``: called before each step, may raise to
-    stop. ``scale``: speed factor (new motions: 0.1, then 0.5, then 1). Returns what it saw and
-    did: the two looks, the grip width, the door's angle.
+    stop. ``seen(frame, guess, look, why)``: called with each look's frame and what was found in
+    it (``look`` ``None``: nothing, ``why``), e.g. to show it (``annotate``). ``scale``: speed
+    factor (new motions: 0.1, then 0.5, then 1). Returns what it saw and did: the two looks, the
+    grip width, the door's angle.
     """
     if not 0 < scale <= 1:
         raise DoorError(f"speed scale {scale} must be in (0, 1]")
@@ -537,18 +597,18 @@ def open_by_knob(hw, cell: DoorCell, *, cabinet=None, planner: Planner | None = 
     q_far = _solve(look_pose(guess, far_view(cell), up, FAR, t_fc), GRIP_SEED, "the far look")
     confirm("to the far look")
     _go(hw, planner, q_far, 0.0, fast, "far look")
-    far = _see(hw, cell, guess, viz)
+    far = _see(hw, cell, guess, viz, seen)
     out["far"] = far.disc.tolist()
 
     # 2. near look: in front of what the far look found
     q_near = _solve(look_pose(far.disc, n, up, NEAR, t_fc), q_far, "the near look")
     confirm("to the near look")
     _go(hw, planner, q_near, 0.0, fast, "near look")
-    near = _see(hw, cell, far.disc, viz)
+    near = _see(hw, cell, far.disc, viz, seen)
     jump = float(np.linalg.norm(near.disc - far.disc))
     if jump > AGREE:
         log.warning("near and far looks %.1f mm apart: looking again", jump * 1000)
-        again = _see(hw, cell, near.disc, viz)
+        again = _see(hw, cell, near.disc, viz, seen)
         if np.linalg.norm(again.disc - near.disc) > AGREE / 2:
             raise DoorError("the knob doesn't stay put between looks: a wrong detection?")
         near = again
@@ -611,9 +671,7 @@ def _hand_eye(hw) -> np.ndarray:
     return hand_eye(hw.rgbd())
 
 
-def main(argv: list[str] | None = None, planner: Planner | None = None) -> int:
-    """The command line; ``planner``: see ``open_by_knob`` (``team_green_ros``'s ``knob_task``
-    passes MoveIt's)."""
+def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="team_solution.knob", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)  # fmt: skip
     ap.add_argument("--url", default="http://localhost:8080", help="hardware server")
@@ -623,15 +681,27 @@ def main(argv: list[str] | None = None, planner: Planner | None = None) -> int:
     ap.add_argument("--open-deg", type=float, default=MAX_OPEN, help="pull the door this far")
     ap.add_argument("--cabinet", nargs="+", type=float, metavar="DX DY YAW [LEAN_AWAY LEAN_X]",
                     help="where the cabinet is, if not where the CAD has it")  # fmt: skip
-    args = ap.parse_args(argv)
+    return ap
+
+
+def load_cell(args) -> tuple[DoorCell, np.ndarray | None]:
+    """The CAD's cell and where the cabinet is (``--cell``, ``--cabinet``)."""
+    cell = DoorCell.load(args.cell)
+    return cell, dt.cabinet_offset(cell, *args.cabinet) if args.cabinet else None
+
+
+def main(argv: list[str] | None = None, planner: Planner | None = None, seen=None) -> int:
+    """The command line; ``planner``, ``seen``: see ``open_by_knob`` (``team_green_ros``'s
+    ``knob_task`` passes MoveIt's, and shows the looks in RViz)."""
+    args = parser().parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     hw = HardwareClient(args.url)
-    cell = DoorCell.load(args.cell)
+    cell, cabinet = load_cell(args)
     term = dt.Terminal() if sys.stdin.isatty() and args.confirm else None
     try:
         out = open_by_knob(hw, cell, planner=planner, scale=args.scale, end_deg=args.open_deg,
-                           cabinet=dt.cabinet_offset(cell, *args.cabinet) if args.cabinet else None,
-                           confirm=term.ask if term else None)  # fmt: skip
+                           cabinet=cabinet, confirm=term.ask if term else None,
+                           seen=seen)  # fmt: skip
     except (DoorError, HardwareError, ValueError) as err:
         logging.error("stopped: %s", err)
         return 1

@@ -27,6 +27,36 @@ Visualization Manager:
       Scene Robot:
         Show Robot Visual: true
         Robot Alpha: 1
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Knob (CAD grey, looks green, live yellow)
+      Enabled: true
+      Topic:
+        Value: /knob/markers
+        Depth: 10
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Namespaces: {}
+    - Class: rviz_default_plugins/Image
+      Name: Knob detection (task looks)
+      Enabled: true
+      Topic:
+        Value: /knob/detection
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Normalize Range: true
+    - Class: rviz_default_plugins/Image
+      Name: Knob camera (live)
+      Enabled: true
+      Topic:
+        Value: /knob/camera
+        Depth: 1
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Normalize Range: true
   Global Options:
     Fixed Frame: base_link
     Frame Rate: 30
