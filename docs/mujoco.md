@@ -228,8 +228,11 @@ hw.gripper("close")  # suction on (tool output 0); "open": off
 The cell can also be built with our cabinet's real lock and the OnRobot 2FG7 instead of the
 CAD's rocker plate and the ECBPi (`--knob`). The lock is a T-handle where the CAD has its knob:
 on the door's lock-side edge, 1245 mm up and 37.5 mm deep, its axis square to the edge. It is a
-black paddle (16 × 55 mm) that turns about a key cylinder at its lower end. The cylinder's face
-is a white disc (14.5 mm). `team_solution/knob.py` opens the door by it, following
+black **T**: a bar (16 × 55 × 12 mm) on a stem, the axis through the bar's middle. A white disc
+(14.5 mm) sits on the bar's face, on the axis. Its sizes are in `team_solution/knob.yaml`, read
+by both the task and the cell: put the measured values there, mainly `width_mm` (the bar across,
+what the fingers close on) and `disc_height_mm` (the disc's face above the door's edge: the
+plane's offset). `team_solution/knob.py` opens the door by it, following
 "Plane-Constrained Monocular Grasping of a T-Handle Cabinet Lock":
 
 1. **Far look, 45 cm:** at where the CAD has the knob, slanted 30° towards the robot. Square to
@@ -240,17 +243,21 @@ is a white disc (14.5 mm). `team_solution/knob.py` opens the door by it, followi
    flange pose of the frame. No depth is used: the D455 reads none this close. Checks:
    - the disc's size must fit its distance (±15 %);
    - the view at most 35° off square;
-   - the paddle within 15° of upright (threshold, `connectedComponents`, `minAreaRect`).
+   - the bar within 15° of upright (threshold, `connectedComponents`, `minAreaRect`).
 2. **Near look, 22 cm:** square to the edge, in front of what the far look found. The two looks
    must agree within 1 cm.
 3. **Grip:** in front of the knob (free move), then straight in. The fingers close on the
-   paddle's **ends**: the cell's 2FG7 has its fingers mounted outwards (33–71 mm), so it can't
-   close across the 16 mm paddle. It must stop at 55 ± 1.5 mm with `grip_detected`, or the task
-   backs out. The gripper comes in turned 25° towards the robot about the paddle's length; it
-   still closes on the same ends. Square in, the wrist is out of reach.
-4. **Turn** the knob 90°, its top towards the door's front, exactly about its axis. The gripper
-   orbits it, because it holds the paddle's middle and the axis is at its end. The latch
-   releases at 60°.
+   bar's **sides**, across its 16 mm. That needs the 2FG7's fingers mounted **inwards**
+   (external grip 1–39 mm); the cell's are outwards (33–71 mm), which can't close below 33 mm.
+   The sim has them inwards. On the robot the fingers must be flipped and the server's range
+   changed: ask the organisers. The gripper comes in turned 10° towards the robot about the
+   bar's length (square in, the wrist is out of reach; under 8°, the arm flips during the
+   pull). Slanted, the fingers meet the bar's corners, so the expected width is
+   `grip_mm()` = W·cos 10° + D·sin 10° = 17.8 mm. It must stop there ± 1.5 mm with
+   `grip_detected`, or the task backs out.
+4. **Turn** the knob 90°, its top towards the door's front, about its axis. The axis is at the
+   bar's middle, where the fingers hold it, so the gripper turns in place. The latch releases at
+   60°.
 5. **Pull the door open to 90°** round the hinge, holding the knob all the way: the fingers let
    go only there. The edge turns towards the robot as the door opens, so the arm follows it
    easily; the door task grips the edge for the same reason. Then back 12 cm along the
@@ -277,16 +284,16 @@ the server refused it. The moves in contact (in, the turn, the pull, out) are th
 straight lines and arcs. `make knob-plan` checks them: every move keeps 1.5 cm from the cell
 and from the arm itself. While holding the knob, the fingertips keep 1.2 cm off the door's
 edge, checked at 1 cm: they move with the door, so that gap doesn't close. In the cell, the
-camera found the knob within 0.3 mm, also when moved 2.5 cm. The task gripped it at 55 mm,
-turned it 90° and pulled the door to 90.0°, also with MoveIt.
+camera found the knob within 0.3 mm, also when moved 2.5 cm. The task gripped it at 18.5 mm,
+turned it 90° and pulled the door to 90°.
 
-In the cell, the fingers grip only if the paddle is really between them: lined up with the
-closing direction within 15°, inside both fingers, and at least 4 mm of each pad on it. Then the
-knob is welded to the tool and turns, and the door swings with it. `state()["door"]["held"]`
-says so. Otherwise the fingers close to 33 mm on nothing.
+In the cell, the fingers grip only if the bar is really between them: across the closing
+direction within 15°, inside both fingers, and at least 4 mm of each pad on it. Then the knob is
+welded to the tool and turns, and the door swings with it. `state()["door"]["held"]` says so.
+Otherwise the fingers close to 1 mm on nothing.
 
 **Before the robot:** these are guesses, so measure them:
-- the paddle's thickness and its gap to the plate;
+- the bar's width, length and thickness, the disc's height and diameter (`knob.yaml`);
 - which way the knob turns and how far (`TURN`);
 - the grip force it needs (`GRIP_FORCE`);
 - the 2FG7's finger length and width (`TWOFG_*`, `TCP_Z`).

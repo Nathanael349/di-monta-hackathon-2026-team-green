@@ -19,6 +19,7 @@ of its knob is pushed in. ``state()["door"]`` is the simulated truth.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import io
 import json
 import queue
@@ -30,6 +31,7 @@ import mujoco
 import numpy as np
 
 from mujoco_cell import world as w
+from team_solution import sim_hw
 from team_solution.geometry import fk
 from team_solution.hw_client import HardwareError
 from team_solution.sim_hw import SimHardware, _dist, _duration, _refuse
@@ -51,7 +53,7 @@ class MujocoHardware(SimHardware):
             "close_value": True,
             "settle_s": 0.3,
         }
-        if self.twofg:  # as on the cell (SimHardware's)
+        if self.twofg:  # as on the cell (SimHardware's), the fingers inwards (world.TWOFG_*)
             gripper = {**gripper, "type": "twofg", "force_default": 40, "force_max": 80,
                        "speed_default": 50, "settle_s": 0.5}  # fmt: skip
         config = {
@@ -63,6 +65,8 @@ class MujocoHardware(SimHardware):
             },  # fmt: skip
         }
         super().__init__(config=config, points=points, realtime=False)
+        if self.twofg:
+            self.gripper_width_mm = w.TWOFG_RANGE_MM[1]  # open
         self.model, self.data = model, data
         self.arm = w.arm_qpos_index(model)
         self.arm_dof = [int(model.joint(n).dofadr[0]) for n in w.ARM_JOINTS]
@@ -148,8 +152,16 @@ class MujocoHardware(SimHardware):
             self._weld(self.gripper_holding)
         return r
 
+    def _twofg(self, *a) -> dict:
+        with _fingers_inwards():
+            return super()._twofg(*a)
+
+    def gripper_state(self) -> dict:
+        with _fingers_inwards(self.twofg):
+            return super().gripper_state()
+
     def _between_fingers(self) -> float | None:
-        """The knob's paddle, if it is between the fingers so that they'd close on its ends: the
+        """The knob's bar, if it is between the fingers so that they'd close on its sides: the
         width they'd stop at (mm); else None (they close on nothing)."""
         m, d = self.model, self.data
         if not w.has(m, "geom", "knob_disc"):
@@ -157,17 +169,18 @@ class MujocoHardware(SimHardware):
         mujoco.mj_kinematics(m, d)
         tcp = d.site("tcp")
         r_t = tcp.xmat.reshape(3, 3)
-        paddle = d.geom("knob")
-        rel = r_t.T @ (paddle.xpos - tcp.xpos)
-        along = abs(float(r_t[:, 0] @ paddle.xmat.reshape(3, 3)[:, 1]))  # paddle's length vs x
-        pw, pl, pd = w.THANDLE_PADDLE
-        width = pl * along + pw * np.sqrt(max(0.0, 1 - along**2))
+        bar = d.geom("knob")
+        g = bar.xmat.reshape(3, 3)  # x: the bar's width, y: its length, z: along the axis
+        size = 2 * m.geom_size[m.geom("knob").id]
+        rel = r_t.T @ (bar.xpos - tcp.xpos)
+        across = abs(float(r_t[:, 0] @ g[:, 0]))  # the bar's width against the closing x
+        width = float(np.abs(r_t[:, 0] @ g) @ size)  # the bar's extent along x
         pad = w.TWOFG_FINGER[2] - (0.144 - w.TWOFG_TCP)  # the pads' reach behind the TCP: tips
-        ok = (along > np.cos(np.radians(15))
-              and abs(rel[0]) < (w.TWOFG_OPEN - width) / 2  # each end inside a finger
-              and abs(rel[1]) < (pw + w.TWOFG_FINGER[1]) / 2 - 0.004  # 4 mm of pad on it
-              and rel[2] - pd / 2 < 0.144 - w.TWOFG_TCP - 0.003  # the tips 3 mm past its front
-              and rel[2] + pd / 2 > -pad)  # fmt: skip
+        ok = (across > np.cos(np.radians(15))
+              and abs(rel[0]) < (w.TWOFG_OPEN - width) / 2  # each side inside a finger
+              and abs(rel[1]) < (size[1] + w.TWOFG_FINGER[1]) / 2 - 0.004  # 4 mm of pad on it
+              and rel[2] - size[2] / 2 < 0.144 - w.TWOFG_TCP - 0.003  # tips 3 mm past its front
+              and rel[2] + size[2] / 2 > -pad)  # fmt: skip
         return width * 1000 if ok else None
 
     def _weld(self, on: bool) -> None:
@@ -297,6 +310,24 @@ class MujocoHardware(SimHardware):
 
 
 # ---------------------------------------------------------------- HTTP
+
+
+_RANGE = threading.RLock()  # _twofg asks gripper_state inside
+
+
+@contextlib.contextmanager
+def _fingers_inwards(on: bool = True):
+    """SimHardware's 2FG7 (sim_hw, the organisers' file: not ours to edit) with the fingers
+    mounted inwards: its range swapped for ``world.TWOFG_RANGE_MM`` while it runs."""
+    if not on:
+        yield
+        return
+    with _RANGE:
+        saved, sim_hw.TWOFG_RANGE_MM = sim_hw.TWOFG_RANGE_MM, w.TWOFG_RANGE_MM
+        try:
+            yield
+        finally:
+            sim_hw.TWOFG_RANGE_MM = saved
 
 
 def make_handler(hw: MujocoHardware):

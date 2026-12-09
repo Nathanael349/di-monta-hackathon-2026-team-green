@@ -452,22 +452,45 @@ KNOB_MOVED = (0.02, -0.015)  # m: the knob further out and lower than the task t
 
 
 def test_the_knob_task_knows_the_lock_and_the_2fg7_as_the_cell_has_them():
+    """Both read knob.yaml; the rest is in each: the same."""
     from team_solution import knob
 
+    size = w.knob_size()
+    assert knob.knob_size() == {k: v for k, v in size.items() if k != "gap"}
+    assert (knob.BAR_W, knob.BAR_L, knob.BAR_D) == (size["width"], size["length"],
+                                                    size["thickness"])  # fmt: skip
+    assert (knob.H_FACE, knob.DISC_D, knob.DISC_T) == (
+        size["disc_height"], size["disc_diameter"], w.THANDLE_DISC_T)  # fmt: skip
     assert np.allclose(knob.AXIS_DOOR, w.THANDLE_AXIS)
     assert np.allclose(knob.LOCK_ROT, w.THANDLE_ROT)
-    assert np.allclose((knob.PADDLE_W, knob.PADDLE_L, knob.PADDLE_D), w.THANDLE_PADDLE)
-    assert (knob.PLATE_T, knob.GAP, knob.LOW, knob.DISC_D) == (
-        w.THANDLE_PLATE[2], w.THANDLE_GAP, w.THANDLE_LOW, w.THANDLE_DISC)  # fmt: skip
     assert np.allclose(knob.TWOFG_BODY, w.TWOFG_BODY)
     assert np.allclose(knob.TWOFG_FINGER, w.TWOFG_FINGER)
     assert (knob.TCP_Z, knob.TWOFG_OPEN) == (w.TWOFG_TCP, w.TWOFG_OPEN)
     model, data = w.build(lock="thandle", gripper="2fg7")
     cell = knob.DoorCell.load()
     n, _, _ = knob.door_plane(cell)
-    face = data.geom("knob_disc").xpos + 0.0005 * n  # the disc's front
-    assert np.linalg.norm(face - knob.nominal_disc(cell)) < 1e-4
-    assert np.linalg.norm(data.body("knob").xpos - cell.door_point(knob.AXIS_DOOR)) < 1e-4
+    face = data.geom("knob_disc").xpos + w.THANDLE_DISC_T / 2 * n  # the disc's front
+    assert np.linalg.norm(face - knob.nominal_disc(cell)) < 1e-6
+    assert np.linalg.norm(data.body("knob").xpos - cell.door_point(knob.AXIS_DOOR)) < 1e-6
+    bar = data.geom("knob").xpos  # a T: the bar's middle on the axis
+    assert np.linalg.norm(np.cross(bar - data.body("knob").xpos, n)) < 1e-6
+
+
+def test_the_lock_follows_knob_yaml(tmp_path):
+    """Measured values go in knob.yaml; the cell's lock is built from it."""
+    f = tmp_path / "knob.yaml"
+    f.write_text("width_mm: 20\nlength_mm: 60\nthickness_mm: 10\ndisc_height_mm: 30\n"
+                 "disc_diameter_mm: 12\n")  # fmt: skip
+    model, data = w.build(lock="thandle", gripper="2fg7", knob_file=f)
+    assert np.allclose(2 * model.geom_size[model.geom("knob").id], [0.020, 0.060, 0.010])
+    assert np.isclose(2 * model.geom_size[model.geom("knob_disc").id][0], 0.012)
+    n = data.body("lock").xmat.reshape(3, 3)[:, 2]
+    face = data.geom("knob_disc").xpos + w.THANDLE_DISC_T / 2 * n
+    assert np.isclose((face - data.body("lock").xpos) @ n, 0.030)
+    f.write_text("width_mm: 20\nlength_mm: 60\nthickness_mm: 25\ndisc_height_mm: 20\n"
+                 "disc_diameter_mm: 12\n")  # fmt: skip
+    with pytest.raises(ValueError, match="no stem"):
+        w.build(lock="thandle", gripper="2fg7", knob_file=f)
 
 
 def _knob_frame(model, data, joints) -> dict:
@@ -487,7 +510,7 @@ def _knob_frame(model, data, joints) -> dict:
 def test_the_camera_finds_the_knobs_white_disc_on_the_doors_plane(shift):
     """One image and the edge's plane (OpenCV): the disc's centre to a fraction of a mm, from 45
     cm slanted 30 deg and 22 cm square, the knob where the task thinks it is or 2.5 cm off; the
-    paddle upright."""
+    bar upright."""
     from team_solution import knob
     from team_solution.door import _solve
 
@@ -501,14 +524,14 @@ def test_the_camera_finds_the_knobs_white_disc_on_the_doors_plane(shift):
         q = _solve(knob.look_pose(guess, view, up, dist, w.hand_eye()), knob.GRIP_SEED, "look")
         got = knob.look(_knob_frame(model, data, q), cell, guess)
         assert np.linalg.norm(got.disc - truth) < 0.5e-3, (dist, got.disc - truth)
-        assert got.along @ up > np.cos(np.radians(2))
+        assert got.along @ up > np.cos(np.radians(2))  # either way round: up
         assert abs(got.distance - dist) < 0.03
         guess = got.disc
 
 
-def test_the_2fg7_grips_the_paddle_only_when_it_is_between_its_fingers():
-    """The fingers stop on the paddle's ends (55 mm) and hold the knob, which then turns with
-    them; 12 mm along the paddle off its middle, they close on nothing (33 mm)."""
+def test_the_2fg7_grips_the_bar_only_when_it_is_between_its_fingers():
+    """The fingers (mounted inwards) stop on the bar's sides and hold the knob, which then turns
+    with them; 12 mm to one side, they close on nothing (1 mm)."""
     from team_solution import knob
 
     model, data = w.build(lock="thandle", gripper="2fg7")
@@ -521,17 +544,18 @@ def test_the_2fg7_grips_the_paddle_only_when_it_is_between_its_fingers():
     try:
         c = knob.DoorCell.load()
         n, _, up = knob.door_plane(c)
-        off = knob.plan(c, knob.nominal_disc(c) + 0.012 * up, up)
+        off = knob.plan(c, knob.nominal_disc(c) + 0.012 * np.cross(up, n), up)
         hw.move_joints(off.pre, speed=1.0)
         hw.move_path(off.approach, speed=0.5)
         g = hw.gripper("close")
-        assert g["width_mm"] == 33 and not g["grip_detected"] and not hw.door()["held"]
+        assert g["width_mm"] == 1 and not g["grip_detected"] and not hw.door()["held"]
         hw.gripper("open")
         hw.move_path(off.approach[::-1][1:] + [off.pre], speed=0.5)
         p = knob.plan(c, knob.nominal_disc(c), up)
-        hw.move_path(p.approach, speed=0.5)  # pre -> the grip, from beside it: 12 mm across
+        hw.move_path(p.approach, speed=0.5)  # pre -> the grip, from beside it: 12 mm over
         g = hw.gripper("close", force_n=knob.GRIP_FORCE)
-        assert g["width_mm"] == 55 and g["grip_detected"] and hw.door()["held"]
+        assert abs(g["width_mm"] - knob.grip_mm()) < 0.5 and g["grip_detected"]
+        assert hw.door()["held"]
         hw.move_path(p.turn, speed=0.3)
         time.sleep(0.3)
         door = hw.door()
@@ -555,7 +579,7 @@ def test_the_knob_plan_keeps_clear_of_the_cell_and_of_itself():
     "shift, planner", [(KNOB_MOVED, False), ((0.0, 0.0), True)], ids=["knob-moved", "planner"]
 )
 def test_knob_task_sees_grips_turns_and_pulls_the_door_open_holding_the_knob(shift, planner):
-    """Over HTTP, as on the robot: the fingers close once, on the paddle, and let go only with
+    """Over HTTP, as on the robot: the fingers close once, on the bar, and let go only with
     the door fully open; the knob found where it is, not where the task thought."""
     from team_solution import knob
 
@@ -586,7 +610,8 @@ def test_knob_task_sees_grips_turns_and_pulls_the_door_open_holding_the_knob(shi
         loop.join(5)
     assert [g[0] for g in grips] == ["open", "close", "open"]
     assert grips[2][2] and grips[2][1] > knob.MAX_OPEN - 0.5  # held to the end, let go there
-    assert abs(out["grip_mm"] - 55) < knob.GRIP_TOL_MM and out["open_deg"] == knob.MAX_OPEN
+    assert abs(out["grip_mm"] - knob.grip_mm()) < knob.GRIP_TOL_MM
+    assert out["open_deg"] == knob.MAX_OPEN
     assert np.linalg.norm(np.subtract(out["near"], truth)) < 1e-3
     door = hw.door()
     assert not door["held"]

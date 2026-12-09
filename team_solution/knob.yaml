@@ -1,0 +1,9 @@
+# The T-handle lock on the door's lock-side edge. Read by the knob task (team_solution/knob.py)
+# and the MuJoCo cell (mujoco_cell/world.py, `--knob`): change it when you measure the real one,
+# and both follow. mm. The handle is a T: a bar on a stem out of the edge, the stem (the knob's
+# axis) in the bar's middle, the white disc on the bar's front, on the axis.
+width_mm: 16.0          # the bar across: the 2FG7 closes on its sides
+length_mm: 55.0         # the bar along
+thickness_mm: 12.0      # the bar along the axis
+disc_height_mm: 24.0    # the white disc's face above the door's edge (the plane), along the axis
+disc_diameter_mm: 14.5  # the white disc (the key cylinder's face)

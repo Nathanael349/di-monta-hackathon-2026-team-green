@@ -79,33 +79,50 @@ CAMERA_BOX = (0.124, 0.029, 0.026)  # SHEET: width, height, depth (x, y, z of th
 DEPTH_RANGE = (0.4, 6.0)  # SHEET: the D455 reads no depth outside this (m)
 
 # --- the T-handle lock (``build(lock="thandle")``): the cabinet's lock as on the robot, in place of
-# the CAD's rocker plate on the door's lock-side edge. A black paddle that turns about a key
-# cylinder at its lower end, the axis square to the edge; the cylinder's face is a white disc.
+# the CAD's rocker plate on the door's lock-side edge. A T: a black bar on a stem out of the edge,
+# the stem (its axis, square to the edge) in the bar's middle, a white disc on the bar's front on
+# the axis. Sizes: team_solution/knob.yaml (our measurements), shared with the task.
 # Door frame (m): x out of that edge, y up, z out of the front. The lock's frame: z out of the
-# edge (its axis), y up, x = y cross z (towards the cabinet). Sizes: our lock (paddle 16 x 55 mm,
-# cylinder 14.5 mm); the rest GUESS
-# where the axis meets the edge: as the CAD's stem, 1245 mm up at the paddle's middle and 37.5 mm
-# deep; the edge is flat at x 605 mm (CAD, by ray)
-THANDLE_AXIS = np.array([0.605, 1.2255, 0.0375])
+# edge (its axis), y up, x = y cross z (towards the cabinet)
+KNOB_FILE = ROOT / "team_solution/knob.yaml"
+# where the axis meets the edge: the CAD's stem, 1245 mm up and 37.5 mm deep; the edge is flat at
+# x 605 mm (CAD, by ray)
+THANDLE_AXIS = np.array([0.605, 1.245, 0.0375])
 THANDLE_ROT = np.array([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]])  # lock -> door
-THANDLE_PLATE = (0.050, 0.110, 0.003)  # the lock's plate on the door: width, height, thickness
-THANDLE_GAP = 0.008  # between the plate and the paddle's back: the stem
-THANDLE_PADDLE = (0.016, 0.055, 0.012)  # width, length, thickness
-THANDLE_LOW = 0.008  # the axis is this far above the paddle's lower end
-THANDLE_DISC = 0.0145  # the cylinder's face: a white disc this wide, on the paddle's front
+THANDLE_PLATE = (0.050, 0.110, 0.003)  # GUESS: the lock's plate on the door: width, height, thick
+THANDLE_DISC_T = 0.001  # the disc's thickness, proud of the bar
+
+
+def knob_size(path=None) -> dict:
+    """``knob.yaml`` in m: ``width``, ``length``, ``thickness`` (the bar), ``disc_height`` (the
+    disc's face above the edge), ``disc_diameter``; and ``gap``, plate -> the bar's back."""
+    import yaml
+
+    raw = yaml.safe_load(open(path or KNOB_FILE))
+    out = {k[:-3]: float(v) / 1000 for k, v in raw.items()}
+    out["gap"] = out["disc_height"] - THANDLE_PLATE[2] - out["thickness"] - THANDLE_DISC_T
+    if out["gap"] < 0.002:
+        raise ValueError(f"knob.yaml: disc_height_mm {raw['disc_height_mm']} leaves no stem "
+                         f"between the plate and the bar")  # fmt: skip
+    return out
+
+
 THANDLE_RANGE = np.radians([-2.0, 95.0])  # GUESS: + = the top towards the door's front
 THANDLE_UNLOCK = np.radians(60.0)  # GUESS: turned this far, the latch releases
 THANDLE_SPRING = 0.3  # GUESS: N m/rad back to rest
 THANDLE_ARMATURE = 0.01  # GUESS: kg m^2, the latch's works; it also stiffens the fingers' hold
 
-# --- end effector, ``build(gripper="2fg7")``: OnRobot 2FG7, fingers mounted outwards (as on the
-# cell): an external grip of 33-71 mm (team_solution.sim_hw). SHEET: 144 x 90 x 71 mm, 1.1 kg;
-# how that splits into body and fingers is a GUESS. Tool0 frame: the fingers close along x
+# --- end effector, ``build(gripper="2fg7")``: OnRobot 2FG7, fingers mounted inwards: an external
+# grip of 1-39 mm (SHEET), so it closes on the knob's 16 mm bar from its sides. On the cell the
+# fingers are mounted outwards (33-71 mm, team_solution.sim_hw): flip them, and the server's
+# gripper range is the organisers' to change. SHEET: 144 x 90 x 71 mm, 1.1 kg; how that splits
+# into body and fingers is a GUESS. Tool0 frame: the fingers close along x
 TWOFG_BODY = (0.090, 0.071, 0.105)  # x, y, z from the flange
 TWOFG_FINGER = (0.008, 0.018, 0.039)  # each: thickness (x), width (y), length (z)
 TWOFG_MASS = 1.1
 TWOFG_TCP = 0.138  # flange -> the middle of the finger pads, 6 mm short of the tips
-TWOFG_OPEN = 0.071  # m between the fingers, open
+TWOFG_RANGE_MM = (1.0, 39.0)  # SHEET: external grip, fingers inwards
+TWOFG_OPEN = TWOFG_RANGE_MM[1] / 1000  # m between the fingers, open
 
 GREY, STEEL = [0.55, 0.55, 0.55, 1], [0.7, 0.72, 0.75, 1]
 DARK, WALL = [0.15, 0.16, 0.19, 1], [0.35, 0.36, 0.4, 1]
@@ -155,14 +172,15 @@ def cabinet_offset(dx: float = 0.0, dy: float = 0.0, yaw_deg: float = 0.0,
 
 def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers=(),
           cabinet: np.ndarray | None = None, lock: str = "rocker", gripper: str = "ecbpi",
-          knob_shift=(0.0, 0.0)):  # fmt: skip
+          knob_shift=(0.0, 0.0), knob_file=None):  # fmt: skip
     """
     Compiled ``(model, data)`` with the arm at home and the door at ``door_deg``.
     ``markers``: world points to show as small red spheres (checks, debugging).
     ``cabinet``: 4x4 that moves the cabinet from where the CAD has it (``cabinet_offset``).
     ``lock``: "rocker" (the CAD's knob plate on the door's edge) or "thandle" (a T-handle there,
     ``THANDLE_*``), moved ``knob_shift`` (m: towards the door's front, up) from where
-    ``THANDLE_AXIS`` has it. ``gripper``: "ecbpi" (suction) or "2fg7" (``TWOFG_*``).
+    ``THANDLE_AXIS`` has it, sized by ``knob_file`` (default ``KNOB_FILE``). ``gripper``:
+    "ecbpi" (suction) or "2fg7" (``TWOFG_*``).
     """
     if lock not in ("rocker", "thandle") or gripper not in ("ecbpi", "2fg7"):
         raise ValueError(f"lock {lock!r}, gripper {gripper!r}")
@@ -218,7 +236,7 @@ def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers
                        armature=1e-4)  # fmt: skip
         cad(knob, "knob", "", np.eye(3), np.zeros(3), STEEL, mesh=plate, mass=0.05)
     else:
-        _thandle(door, np.asarray(knob_shift, float))
+        _thandle(door, np.asarray(knob_shift, float), knob_size(knob_file))
     spec.add_exclude(bodyname1="world", bodyname2="knob")
     eq = mujoco.mjtEq
     spec.add_equality(name="door_lock", type=eq.mjEQ_JOINT, name1="door",
@@ -272,29 +290,29 @@ def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers
     return model, data
 
 
-def _thandle(door, shift: np.ndarray) -> None:
-    """The T-handle on the door's lock-side edge (``THANDLE_*``): the body "lock" (its frame:
-    ``THANDLE_ROT``) with the plate, and on it the body "knob" (paddle, white disc), which turns
-    about the joint "knob": the lock's z, out of the edge."""
+def _thandle(door, shift: np.ndarray, size: dict) -> None:
+    """The T-handle on the door's lock-side edge (``knob.yaml``'s ``size``): the body "lock" (its
+    frame: ``THANDLE_ROT``) with the plate, and on it the body "knob" (stem, bar, white disc),
+    which turns about the joint "knob": the lock's z, out of the edge."""
     box, cyl = mujoco.mjtGeom.mjGEOM_BOX, mujoco.mjtGeom.mjGEOM_CYLINDER
     lock = door.add_body(name="lock", pos=THANDLE_AXIS + [0.0, shift[1], shift[0]],
                          quat=quat(THANDLE_ROT))  # fmt: skip
-    pw, pl, pd = THANDLE_PADDLE
-    up = pl / 2 - THANDLE_LOW  # the paddle's centre above the axis
+    pw, pl, pd = size["width"], size["length"], size["thickness"]
     plate_w, plate_h, plate_t = THANDLE_PLATE
     lock.add_geom(name="knob_plate", type=box, size=[plate_w / 2, plate_h / 2, plate_t / 2],
-                  pos=[0, up, plate_t / 2], rgba=[0.45, 0.46, 0.48, 1])  # fmt: skip
+                  pos=[0, 0, plate_t / 2], rgba=[0.45, 0.46, 0.48, 1])  # fmt: skip
     knob = lock.add_body(name="knob")
     knob.add_joint(name="knob", type=mujoco.mjtJoint.mjJNT_HINGE, axis=[0, 0, 1],
                    range=THANDLE_RANGE, limited=True, stiffness=THANDLE_SPRING, damping=0.05,
                    armature=THANDLE_ARMATURE)  # fmt: skip
-    back = plate_t + THANDLE_GAP
+    back = plate_t + size["gap"]
     knob.add_geom(name="knob_stem", type=cyl, size=[0.006, back / 2, 0], pos=[0, 0, back / 2],
                   rgba=[0.05, 0.05, 0.05, 1], mass=0.01)  # fmt: skip
     knob.add_geom(name="knob", type=box, size=[pw / 2, pl / 2, pd / 2],
-                  pos=[0, up, back + pd / 2], rgba=[0.03, 0.03, 0.03, 1], mass=0.05)  # fmt: skip
-    knob.add_geom(name="knob_disc", type=cyl, size=[THANDLE_DISC / 2, 0.0005, 0],
-                  pos=[0, 0, back + pd + 0.0005], rgba=[0.97, 0.97, 0.97, 1],
+                  pos=[0, 0, back + pd / 2], rgba=[0.03, 0.03, 0.03, 1], mass=0.05)  # fmt: skip
+    t = THANDLE_DISC_T
+    knob.add_geom(name="knob_disc", type=cyl, size=[size["disc_diameter"] / 2, t / 2, 0],
+                  pos=[0, 0, back + pd + t / 2], rgba=[0.97, 0.97, 0.97, 1],
                   contype=0, conaffinity=0)  # fmt: skip
 
 

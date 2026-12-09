@@ -158,10 +158,10 @@ def test_the_3d_view_records_a_run(tmp_path):
     assert out.stat().st_size > 10_000
 
 
-def test_the_knob_detector_finds_the_white_disc_and_the_paddle_to_a_fraction_of_a_pixel():
+def test_the_knob_detector_finds_the_white_disc_and_the_bar_to_a_fraction_of_a_pixel():
     pytest.importorskip("cv2", reason="`make install`: opencv-python-headless")
-    """OpenCV: a grey plate, the black paddle turned 20 deg, the white disc at its lower end,
-    seen at a slant (an ellipse)."""
+    """OpenCV: a grey plate, the black T-bar turned 20 deg, the white disc in its middle, seen
+    at a slant (an ellipse)."""
     from team_solution import knob
 
     h, w = 400, 500
@@ -170,18 +170,18 @@ def test_the_knob_detector_finds_the_white_disc_and_the_paddle_to_a_fraction_of_
     img[60:360, 160:340] = 150  # the plate
     c = np.array([251.3, 270.6])
     t = np.radians(20)
-    up = np.array([np.sin(t), -np.cos(t)])  # image: towards the paddle's far end
+    up = np.array([np.sin(t), -np.cos(t)])  # image: along the bar
     side = np.array([-up[1], up[0]])
     rel = np.stack([xx - c[0], yy - c[1]], -1)
     along, across = rel @ up, rel @ side
-    img[(along > -22) & (along < 150) & (np.abs(across) < 22)] = 12  # the paddle
+    img[(np.abs(along) < 90) & (np.abs(across) < 22)] = 12  # the bar
     img[(along / 19.0) ** 2 + (across / 17.0) ** 2 < 1] = 245  # the disc, slanted
     color = np.repeat(img[..., None], 3, axis=2).astype(np.uint8)
     disc = knob.find_disc(color, c + [9, -7], 18.0, 80)
     assert disc is not None and np.hypot(disc["u"] - c[0], disc["v"] - c[1]) < 0.3
     assert abs(disc["r"] - np.sqrt(19 * 17)) < 1.0
-    d = knob.find_paddle(color, disc, 170.0)
-    assert d is not None and d @ up > np.cos(np.radians(2))
+    d = knob.find_bar(color, disc, 170.0)
+    assert d is not None and abs(d @ up) > np.cos(np.radians(2))  # a T: either way round
     assert knob.find_disc(color, [60.0, 60.0], 18.0, 40) is None  # nothing white there
 
 

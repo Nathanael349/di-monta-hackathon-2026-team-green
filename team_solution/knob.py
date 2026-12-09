@@ -2,24 +2,24 @@
 Open the cabinet by its T-handle lock with the OnRobot 2FG7: see the knob, grip it on its axis,
 turn it, and pull the door open by it in one grip.
 
-The lock sits on the door's lock-side edge, where the CAD has its knob: a black paddle that turns
-about a key cylinder at its lower end; the cylinder's face is a white disc, and its axis is square
-to the edge. One image gives only the direction to the disc; the edge's plane, from the CAD, gives
-the distance: the disc's centre is where the camera's ray through its pixel meets the plane of the
-disc's face ("Plane-Constrained Monocular Grasping of a T-Handle Cabinet Lock"). The plane's
-normal is the knob's axis; the paddle's direction in the image gives how the fingers turn. No
-depth: the D455 reads none this close. The disc is found with OpenCV: ``HoughCircles``, then an
-ellipse fitted to its outline.
+The lock sits on the door's lock-side edge, where the CAD has its knob: a T, a black bar on a stem
+out of the edge, the stem (the knob's axis, square to the edge) in the bar's middle and a white
+disc on the bar's front, on the axis. Its sizes are ``knob.yaml``: change them there when measured
+(the MuJoCo cell reads the same file). One image gives only the direction to the disc; the edge's
+plane, from the CAD, gives the distance: the disc's centre is where the camera's ray through its
+pixel meets the plane of the disc's face, ``disc_height_mm`` above the edge ("Plane-Constrained
+Monocular Grasping of a T-Handle Cabinet Lock"). The plane's normal is the knob's axis; the bar's
+direction in the image gives how the fingers turn. No depth: the D455 reads none this close. The
+disc is found with OpenCV: ``HoughCircles``, then an ellipse fitted to its outline.
 
 1. **far look**: the camera 45 cm from where the CAD has the knob, slanted 30 deg towards the
-   robot (square is out of reach): the disc, the paddle
+   robot (square is out of reach): the disc, the bar
 2. **near look**: 22 cm square in front of what the far look found: the same, again (they must
    agree)
-3. **grip**: the fingers on the paddle's ends (the cell's 2FG7 has its fingers mounted outwards,
-   33-71 mm: it can't close across the 16 mm paddle, so it grips its 55 mm length), the gripper's
-   axis square to the edge; in straight along the axis, close, check the width
-4. **turn** the knob ``TURN`` about its axis (the gripper orbits it: it holds the paddle's middle,
-   the axis is at the paddle's end): the latch releases
+3. **grip**: the fingers on the bar's sides, the gripper's axis on the knob's; in straight along
+   it, close, check the width (the bar's). The 2FG7's fingers must be mounted inwards (1-39 mm):
+   outwards, as on the cell now, it closes to 33 mm at the least
+4. **turn** the knob ``TURN`` about its axis: the latch releases
 5. **open**: pull the door round its hinge to ``MAX_OPEN``, holding the knob all the way: it lets
    go only there, then backs off straight out and goes home. The edge turns towards the robot as
    the door opens: the arm follows it easily (the door task grips there for the same reason)
@@ -42,6 +42,7 @@ import argparse
 import logging
 import sys
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 
@@ -52,27 +53,37 @@ from team_solution.hw_client import HardwareClient, HardwareError
 
 log = logging.getLogger(__name__)
 
-# --- the lock, as the task knows it: our measurements and the CAD. The MuJoCo cell's truth is
-# mujoco_cell.world.THANDLE_*; a test keeps the two the same. Door frame (m): x out of the lock-side
-# edge, y up, z out of the front. The lock's frame: z its axis (out of the edge), y up
-AXIS_DOOR = np.array([0.605, 1.2255, 0.0375])  # where the axis meets the edge: the CAD's stem
+# --- the lock, as the task knows it: the CAD and knob.yaml. The MuJoCo cell builds its own from
+# the same: mujoco_cell.world.THANDLE_*; a test keeps the two the same. Door frame (m): x out of
+# the lock-side edge, y up, z out of the front. The lock's frame: z its axis (out of the edge), y up
+AXIS_DOOR = np.array([0.605, 1.245, 0.0375])  # where the axis meets the edge: the CAD's stem
 LOCK_ROT = np.array([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]])  # lock -> door frame
-PLATE_T, GAP = 0.003, 0.008  # the lock's plate on the door; plate -> the paddle's back
-PADDLE_W, PADDLE_L, PADDLE_D = 0.016, 0.055, 0.012  # MEASURED: width, length; GUESS: thickness
-LOW = 0.008  # GUESS: the axis above the paddle's lower end
-DISC_D = 0.0145  # MEASURED: the key cylinder's face, white
-H_FACE = PLATE_T + GAP + PADDLE_D + 0.001  # the edge -> the disc's face, along the normal
-C_OFF = PADDLE_L / 2 - LOW  # the axis -> the paddle's middle, where the fingers hold it
+KNOB_FILE = Path(__file__).with_name("knob.yaml")
+
+
+def knob_size(path=KNOB_FILE) -> dict:
+    """``knob.yaml`` in m: ``width``, ``length``, ``thickness`` (the bar), ``disc_height`` (the
+    disc's face above the edge), ``disc_diameter``."""
+    import yaml
+
+    return {k[:-3]: float(v) / 1000 for k, v in yaml.safe_load(Path(path).read_text()).items()}
+
+
+_SIZE = knob_size()
+BAR_W, BAR_L, BAR_D = _SIZE["width"], _SIZE["length"], _SIZE["thickness"]  # the bar
+DISC_D = _SIZE["disc_diameter"]
+H_FACE = _SIZE["disc_height"]  # the edge -> the disc's face, along the axis
+DISC_T = 0.001  # the disc proud of the bar (mujoco_cell.world.THANDLE_DISC_T)
 TURN = np.radians(90.0)  # GUESS: its top towards the door's front; the latch goes at about 60
 
-# --- the 2FG7 (team_solution.sim_hw: fingers outwards, an external grip of 33-71 mm)
+# --- the 2FG7, fingers mounted inwards: an external grip of 1-39 mm (mujoco_cell.world.TWOFG_*)
 TCP_Z = 0.138  # flange -> the middle of the finger pads (mujoco_cell.world.TWOFG_TCP)
-GRIP_MM = PADDLE_L * 1000  # the width the fingers stop at on the paddle
 GRIP_TOL_MM = 1.5
 GRIP_FORCE = 60  # N: GUESS, the least that turns the knob; raise it in steps on the robot
 PAD_TIP = 0.006  # the TCP -> the fingertips (mujoco_cell.world: 144 mm less TWOFG_TCP)
-GRIP_DEPTH = 0.007  # the fingertips this far behind the paddle's front: they hold its front 7 mm
-# of 12 and stay 16 mm off the door, which they pass over as the knob turns
+GRIP_SHORT = 0.005  # the fingertips stop this far short of the bar's back: they hold the rest
+# of its thickness and keep 1 cm off the door's edge, slanted as they come in (APPROACH)
+GRIP_DEPTH = BAR_D - GRIP_SHORT  # the fingertips this far behind the bar's front
 
 # --- the looks and the moves
 FAR, NEAR = 0.45, 0.22  # m: camera -> the disc
@@ -80,10 +91,12 @@ FAR, NEAR = 0.45, 0.22  # m: camera -> the disc
 # out, is beyond the UR20's reach (1 m beside the cabinet). Within MAX_VIEW
 FAR_SLANT = np.radians(30)
 AGREE = 0.010  # m: the near look may move the knob this far from the far look's, no further
-PRE = 0.08  # m: the paddle's front -> the fingertips, before going in
-# the gripper comes in turned this far from the knob's axis towards the robot (about the paddle's
-# length: the fingers still close on its ends). Square to the edge, the wrist is out of reach
-APPROACH = np.radians(25)
+PRE = 0.08  # m: the bar's front -> the fingertips, before going in
+# the gripper comes in turned this far from the knob's axis towards the robot, about the bar's
+# length: square to the edge the wrist is out of reach, and under 8 deg the arm flips as it pulls
+# the door. The fingers then close on the bar's sides at this slant (the sim grips up to 15 deg),
+# spanning a little more than its width: grip_mm()
+APPROACH = np.radians(10)
 IN_STEP = 0.01  # m between waypoints of the straight moves
 TURN_STEP = np.radians(5)
 SWING_STEP = 2.0  # deg
@@ -93,12 +106,12 @@ LEAVE = 0.12  # m straight out of the knob after letting go
 SPEED, SLOW = 0.6, 0.12  # rad/s: free moves, moves in contact
 # IK seeds, from mujoco_cell.knob_plan's search: the arm shape that keeps the most clearance
 # through the grip, the turn and the whole swing
-GRIP_SEED = [0.79, -0.48, 0.81, -3.48, 0.35, 4.71]
-ROLL = 1.0  # +1: the fingers close along the paddle pointing up (its far end); -1: down
+GRIP_SEED = [0.82, -0.29, 0.43, -3.27, 0.58, 0.0]
+ROLL = 1.0  # +1: the fingers close along the bar's width one way, -1: the other
 # --- perception
 SCALE_TOL = 0.15  # the disc's size may be this far off what its distance predicts
 MAX_VIEW = np.radians(35)  # the ray and the door's normal; more: a pixel moves the point a lot
-UP_TOL = np.radians(15)  # the paddle this far off upright: it's turned, or wrongly found
+UP_TOL = np.radians(15)  # the bar this far off upright: it's turned, or wrongly found
 ROI = 0.06  # m round where the disc is expected, searched in the image
 
 
@@ -118,6 +131,11 @@ def nominal_disc(cell: DoorCell) -> np.ndarray:
     return cell.door_point(AXIS_DOOR + LOCK_ROT @ [0.0, 0.0, H_FACE])
 
 
+def grip_mm(angle: float = APPROACH) -> float:
+    """The width the fingers stop at: the bar's, closed on at ``angle`` (the way in's slant)."""
+    return 1000 * (BAR_W * np.cos(angle) + BAR_D * np.sin(angle))
+
+
 def front(cell: DoorCell, deg: float = 0.0) -> np.ndarray:
     """The door's front (base frame): towards the robot when shut."""
     return cell.door_frame(deg)[1][:, 2]
@@ -132,7 +150,7 @@ def far_view(cell: DoorCell) -> np.ndarray:
 
 def way_in(cell: DoorCell, a, angle: float = APPROACH) -> np.ndarray:
     """The gripper's way in, from the knob out (unit, base frame): the knob's axis turned
-    ``angle`` about the paddle's length ``a``, towards the door's front."""
+    ``angle`` about the bar's length ``a``, towards the door's front."""
     n, _, _ = door_plane(cell)
     out = rotvec_to_matrix(np.asarray(a) * angle) @ n
     if out @ front(cell) < 0:
@@ -168,10 +186,10 @@ def tool_pose(tcp, n, a) -> np.ndarray:
     return t
 
 
-def grip_point(disc, n, a) -> np.ndarray:
-    """The TCP on the paddle: its middle along it, the fingertips ``GRIP_DEPTH`` in."""
-    depth = 0.001 + GRIP_DEPTH - PAD_TIP  # the disc's face is 1 mm proud of the paddle
-    return np.asarray(disc) + C_OFF * np.asarray(a) - depth * np.asarray(n)
+def grip_point(disc, n) -> np.ndarray:
+    """The TCP on the bar: on the axis, the fingertips ``GRIP_DEPTH`` in."""
+    depth = DISC_T + GRIP_DEPTH - PAD_TIP
+    return np.asarray(disc) - depth * np.asarray(n)
 
 
 def about(axis_point, axis, angle: float) -> np.ndarray:
@@ -197,7 +215,7 @@ def door_motion(cell: DoorCell, deg: float) -> np.ndarray:
 # the 2FG7 for a planner (MoveIt), tool0 frame: mujoco_cell.world.TWOFG_*; the fingers open
 TWOFG_BODY = (0.090, 0.071, 0.105)
 TWOFG_FINGER = (0.008, 0.018, 0.039)
-TWOFG_OPEN = 0.071
+TWOFG_OPEN = 0.039
 DOOR_EDGE = 0.6051  # door frame x: the CAD's rocker knob sticks out past here, our lock hasn't one
 
 
@@ -216,13 +234,13 @@ def tool_shapes(scene) -> dict:
 
 
 def lock_shapes(cell: DoorCell, cabinet=None, deg: float = 0.0) -> dict:
-    """The lock on the door open ``deg`` (plate and upright paddle as one box), for MoveIt."""
+    """The lock on the door open ``deg`` (plate and upright bar as one box), for MoveIt."""
     from team_solution.scene import Box
 
     c = cell if cabinet is None else cell.moved(np.asarray(cabinet, float))
     origin, r = c.door_frame(deg)
-    size = np.array([0.050, 0.110, H_FACE])
-    centre = AXIS_DOOR + LOCK_ROT @ [0.0, C_OFF, H_FACE / 2]
+    size = np.array([0.050, max(0.110, BAR_L), H_FACE])
+    centre = AXIS_DOOR + LOCK_ROT @ [0.0, 0.0, H_FACE / 2]
     return {"lock": Box(size, origin + r @ centre, r @ LOCK_ROT)}
 
 
@@ -311,9 +329,9 @@ def find_disc(color: np.ndarray, uv, r_px: float, half: int) -> dict | None:
     return {"u": float(cu + x0), "v": float(cv_ + y0), "r": float(r), "brightness": bright}
 
 
-def find_paddle(color: np.ndarray, disc: dict, len_px: float) -> np.ndarray | None:
+def find_bar(color: np.ndarray, disc: dict, len_px: float) -> np.ndarray | None:
     """
-    The paddle's direction in the image (unit (du, dv)), from the disc towards its far end: the
+    The bar's direction in the image (unit (du, dv), either way round: a T has no far end): the
     dark blob that holds the disc (OpenCV: threshold, ``connectedComponents``), its long side
     (``minAreaRect``). ``None`` if none is found.
     """
@@ -327,7 +345,7 @@ def find_paddle(color: np.ndarray, disc: dict, len_px: float) -> np.ndarray | No
     cu, cv_ = disc["u"] - x0, disc["v"] - y0
     yy, xx = np.ogrid[: gray.shape[0], : gray.shape[1]]
     dist = np.hypot(xx - cu, yy - cv_)
-    # the paddle is the darkest thing round the disc: its level from a ring just outside the disc
+    # the bar is the darkest thing round the disc: its level from a ring just outside the disc
     ring = gray[(dist > 1.3 * disc["r"]) & (dist < 1.8 * disc["r"])]
     if ring.size == 0:
         return None
@@ -342,15 +360,13 @@ def find_paddle(color: np.ndarray, disc: dict, len_px: float) -> np.ndarray | No
         return None
     t = np.radians(ang if rw >= rh else ang + 90.0)
     d = np.array([np.cos(t), np.sin(t)])
-    if d @ [rcx - cu, rcy - cv_] < 0:  # from the disc towards the paddle's middle
-        d = -d
     return d
 
 
 @dataclass
 class Look:
     disc: np.ndarray  # the disc's centre (base frame)
-    along: np.ndarray  # the paddle's direction, axis -> far end, in the door's plane (base)
+    along: np.ndarray  # the bar's direction, axis -> far end, in the door's plane (base)
     distance: float  # camera -> disc along the ray (m)
     px: tuple  # (u, v, r)
     view_deg: float  # the ray against the door's normal
@@ -359,9 +375,9 @@ class Look:
 def look(frame: dict, cell: DoorCell, guess, t_flange_cam=None) -> Look:
     """
     The knob in one frame: the disc's pixel, its ray onto the door's plane shifted out to the disc's
-    face (the CAD's ``cell``), and the paddle's direction. ``guess``: where the knob is thought to
+    face (the CAD's ``cell``), and the bar's direction. ``guess``: where the knob is thought to
     be (base frame): the search starts at its pixel. Raises ``DoorError`` when a check fails: no
-    disc, a size that doesn't fit its distance, too slanted a view, a paddle off upright.
+    disc, a size that doesn't fit its distance, too slanted a view, a bar off upright.
     """
     from team_solution.cabinet import flange_cam as hand_eye
     from team_solution.cabinet import frame_flange
@@ -387,14 +403,15 @@ def look(frame: dict, cell: DoorCell, guess, t_flange_cam=None) -> Look:
     if abs(disc["r"] / expect - 1) > SCALE_TOL:
         raise DoorError(f"the disc is {disc['r']:.1f} px across, {expect:.1f} px expected at "
                         f"{s:.3f} m: a wrong blob, plane or calibration")  # fmt: skip
-    way = find_paddle(np.asarray(frame["color"]), disc, k["fx"] * PADDLE_L / s)
+    way = find_bar(np.asarray(frame["color"]), disc, k["fx"] * BAR_L / s)
     if way is None:
-        raise DoorError("no paddle round the disc")
+        raise DoorError("no bar round the disc")
     q, _, _ = ray_plane(disc["u"] + 20 * way[0], disc["v"] + 20 * way[1], k, t_bc, n, d_face)
     along = (q - p) / np.linalg.norm(q - p)
+    along *= np.sign(along @ up) or 1.0  # the way that points up
     off = float(np.arccos(np.clip(along @ up, -1, 1)))
     if off > UP_TOL:
-        raise DoorError(f"the paddle is {np.degrees(off):.0f} deg off upright: turned already?")
+        raise DoorError(f"the bar is {np.degrees(off):.0f} deg off upright: turned already?")
     return Look(p, along, s, (disc["u"], disc["v"], disc["r"]), float(np.degrees(view)))
 
 
@@ -439,7 +456,7 @@ class Plan:
 def plan(cell: DoorCell, disc, along, seed=None, end_deg: float = MAX_OPEN,
          roll: float = ROLL, angle: float = APPROACH) -> Plan:  # fmt: skip
     """
-    The grip, the turn, the swing and the way out, for the knob's disc at ``disc`` with the paddle
+    The grip, the turn, the swing and the way out, for the knob's disc at ``disc`` with the bar
     along ``along`` (base frame; from a look), the door's hinge from ``cell``. Each move continues
     from the one before (the arm keeps its shape); ``DoorError`` where it can't.
     """
@@ -447,9 +464,10 @@ def plan(cell: DoorCell, disc, along, seed=None, end_deg: float = MAX_OPEN,
     a = np.asarray(along, float)
     axis = np.asarray(disc) - H_FACE * n  # the knob's axis at the door's edge
     way = way_in(cell, a, angle)
-    grip = grip_point(disc, n, a)
-    t_grip = tool_pose(grip, way, roll * a)
-    t_pre = tool_pose(grip + (PRE + PADDLE_D / 2) * way, way, roll * a)
+    close = np.cross(a, way)  # across the bar: the fingers close on its sides
+    grip = grip_point(disc, n)
+    t_grip = tool_pose(grip, way, roll * close)
+    t_pre = tool_pose(grip + (PRE + BAR_D / 2) * way, way, roll * close)
     pre = _solve(t_pre, seed or GRIP_SEED, "in front of the knob")
     approach = _chain(line(t_pre, t_grip), pre, "in to the knob")
     turns = [about(axis, n, s) @ t_grip for s in np.r_[np.arange(TURN_STEP, TURN, TURN_STEP), TURN]]
@@ -535,7 +553,7 @@ def open_by_knob(hw, cell: DoorCell, *, cabinet=None, planner: Planner | None = 
             raise DoorError("the knob doesn't stay put between looks: a wrong detection?")
         near = again
     out["near"], out["looks_apart_mm"] = near.disc.tolist(), round(jump * 1000, 1)
-    out["paddle_deg_off_up"] = round(float(np.degrees(np.arccos(near.along @ up))), 1)
+    out["bar_deg_off_up"] = round(float(np.degrees(np.arccos(near.along @ up))), 1)
 
     # 3. everything in contact, solved before the fingers touch
     p = plan(cell, near.disc, near.along, end_deg=end_deg)
@@ -547,10 +565,10 @@ def open_by_knob(hw, cell: DoorCell, *, cabinet=None, planner: Planner | None = 
     g = _check(hw.gripper("close", force_n=GRIP_FORCE), "grip")
     width = g.get("width_mm")
     out["grip_mm"] = width
-    if not g.get("grip_detected") or width is None or abs(width - GRIP_MM) > GRIP_TOL_MM:
+    if not g.get("grip_detected") or width is None or abs(width - grip_mm()) > GRIP_TOL_MM:
         _check(hw.gripper("open"), "gripper open")
         _path(hw, p.approach[::-1][1:] + [p.pre], slow, "out of the knob")
-        raise DoorError(f"no grip on the paddle: {width} mm, {GRIP_MM:g} expected")
+        raise DoorError(f"no grip on the bar: {width} mm, {grip_mm():.1f} expected")
 
     # 4. turn it: the latch releases
     confirm(f"turn the knob {np.degrees(TURN):.0f} deg")

@@ -1,7 +1,7 @@
 """
 Watch the arm open the door by its knob in the MuJoCo cell: the T-handle lock and the OnRobot
 2FG7. Starts the cell's hardware server and runs ``team_solution.knob`` against it over HTTP, as it
-would run against the robot: the camera finds the knob's white disc, the fingers grip the paddle,
+would run against the robot: the camera finds the knob's white disc, the fingers grip the bar,
 turn it, and pull the door open holding it.
 
     python -m mujoco_cell.knob_demo                       (make mujoco-knob)

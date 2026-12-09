@@ -36,7 +36,7 @@ KNOB = ("knob", "knob_plate", "knob_stem")
 
 def moves(cell: DoorCell, seed=None, roll: float = task.ROLL, angle: float = task.APPROACH):
     """``(name, joints from start to end, door deg at each, knob deg at each, contact)`` for the
-    whole task, the knob where the CAD has it, the paddle upright. ``DoorError``: can't plan."""
+    whole task, the knob where the CAD has it, the bar upright. ``DoorError``: can't plan."""
     t_fc = w.hand_eye()
     n, _, up = task.door_plane(cell)
     disc = task.nominal_disc(cell)
@@ -115,7 +115,7 @@ def _margin(best: dict) -> tuple[float, str]:
     return min((d - need[k], who) for k, (d, who) in best.items())
 
 
-def search(cell: DoorCell | None = None, tries: int = 12, angles=(25, 35, 45, 55)) -> list:
+def search(cell: DoorCell | None = None, tries: int = 12, angles=(10, 15)) -> list:
     """Ways in (``angles``, deg, and both rolls) and arm shapes (IK from many seeds): each
     followed through the whole task, the worst clearance of each, best first: ``(clearance,
     where, angle, roll, grip joints)``."""
