@@ -20,6 +20,8 @@ dependencies = [
 dev = ["pytest>=8.0", "ruff==0.16.1"]
 # desk only: mujoco_cell; trimesh + pycollada read the UR20 CAD
 sim = ["mujoco>=3.2", "trimesh>=4.0", "pycollada>=0.8"]
+# optional: the live 3D view (--viz, team_solution/viz.py); needs numpy 2
+viz = ["rerun-sdk>=0.45"]
 
 [project.scripts]
 team-solution = "team_solution.__main__:main"

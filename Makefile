@@ -5,7 +5,7 @@ URL  ?= http://localhost:8080
 .PHONY: help install check lint format test run dry-run gui sim sim-dry-run update-hw hooks clean
 .PHONY: ros-setup ros-image ros-build ros-shell ros-up ros-down ros-test ros-sim ros-run ros-clean
 .PHONY: install-sim mujoco-model mujoco mujoco-headless mujoco-door ros-mujoco door door-cell door-plan
-.PHONY: door-moveit locate
+.PHONY: door-moveit locate install-viz
 
 # make door: DOOR_ARGS="--confirm --scale 0.1" (ask before each stage, 10 % speed)
 DOOR_ARGS ?=
@@ -43,6 +43,8 @@ help:
 	@echo "make door URL=$(MUJOCO_URL)   the same task as a client, as on the robot (DOOR_ARGS=...)"
 	@echo "make door-moveit URL=...   the same, free moves planned by MoveIt (make ros-mujoco first)"
 	@echo "make locate URL=...  find the cabinet from where the arm is (LOCATE_ARGS=\"--near --push\")"
+	@echo "                    add --viz web to LOCATE_ARGS / DOOR_ARGS: a live 3D view on :9090"
+	@echo "                    (make install-viz first)"
 	@echo "make door-cell      measure the door and knob in the CAD -> team_solution/door_cell.json"
 	@echo "make door-plan      how close each stage of the door task comes to the cell and itself"
 	@echo "                    (DOOR_PLAN_ARGS=--range: over moved and leaning cabinets, ~5 min)"
@@ -53,6 +55,9 @@ $(BIN)/python:
 
 install: $(BIN)/python
 	$(BIN)/pip install -e ".[dev]"
+
+install-viz: $(BIN)/python
+	$(BIN)/pip install -e ".[dev,viz]"
 
 check: lint test
 

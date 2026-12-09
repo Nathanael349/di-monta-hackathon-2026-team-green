@@ -162,6 +162,29 @@ default. The moves to the knob view and, before `--push`, to home are plain join
 where you left the arm, **not collision-checked**: leave it with a free way home and watch.
 From home, the push is the door task's checked plan, and it goes back home the way it came.
 
+### Watching it in 3D
+
+`--viz` (`team_solution/viz.py`, with [Rerun](https://rerun.io), as in ctrl_weld) shows a run
+live: the arm (from its joints, 10 times a second, with the tool's shapes), the D455 where it
+took each look with its colour and depth images, the depth cloud, the cabinet where the CAD has
+it (grey) and where the fit put it (green, door blue, knob yellow), each stage's cup path, the
+fit's numbers (rms, inliers, shift from the CAD, overlay agreement) and the log. Install it once
+(`make install-viz`: `rerun-sdk`, needs internet and numpy 2), then:
+
+```bash
+make locate LOCATE_ARGS="--viz web"                  # open http://localhost:9090
+make locate LOCATE_ARGS="--near --push --viz web"
+make door DOOR_ARGS="--confirm --scale 0.1 --viz web"
+make locate LOCATE_ARGS="--viz save:data/locate.rrd"   # a file: `rerun data/locate.rrd` later
+```
+
+`web` serves the viewer from the script itself (9090 for the page, 9876 for the data); it
+keeps serving after the run until you press Enter. From a laptop:
+`ssh -L 9090:localhost:9090 -L 9876:localhost:9876 <hardware PC>`, then the same URL. Other
+modes: `web:<port>`, `spawn` (the native viewer), `connect[:url]` (one already running).
+Without rerun, `--viz` logs a warning and the run goes on without the view; it never stops the
+robot or changes a motion.
+
 ### On the robot
 
 The robot gets the same commands. In your slot, with a hand on the e-stop, raising the speed

@@ -107,3 +107,52 @@ def test_depth_nearer_than_the_camera_can_measure_is_dropped():
     }
     z = depth_cloud(frame, stride=1)[:, 2]
     assert len(z) > 0 and z.min() > MIN_DEPTH
+
+
+def test_the_3d_view_draws_the_arm_where_the_kinematics_has_it():
+    """team_solution.viz: the arm's lines end at the flange of fk_matrix; off, it does nothing."""
+    from team_solution.door import HOME
+    from team_solution.geometry import fk_matrix
+    from team_solution.viz import Viz, arm_points
+
+    for q in [HOME, *np.random.default_rng(0).uniform(-3, 3, (5, 6))]:
+        segments, flange = arm_points(q)
+        assert np.allclose(flange, fk_matrix(q), atol=1e-9)
+        assert np.allclose(segments[-1][-1], flange[:3, 3])
+    off = Viz(None)
+    assert not off.on
+    off.setup(None)  # all no-ops, whatever they are given
+    off.cabinet(None)
+    off.robot(HOME)
+    off.camera({}, None)
+    off.stages([object()])
+    off.scalar("x", 1.0)
+    off.text("x")
+    off.stop()
+    off.hold()
+
+
+def test_the_3d_view_records_a_run(tmp_path):
+    """With rerun installed: the cell, the arm, a camera frame and a plan go to a .rrd file."""
+    pytest.importorskip("rerun")
+    from team_solution.door import HOME, DoorCell, plan_push
+    from team_solution.viz import Viz
+
+    out = tmp_path / "run.rrd"
+    viz = Viz(f"save:{out}", "test")
+    cell = DoorCell.load()
+    viz.setup(cell)
+    viz.robot(HOME)
+    viz.cabinet(None, 10.0)
+    viz.stages(plan_push(cell))
+    frame = {
+        "color": np.zeros((40, 60, 3), np.uint8),
+        "depth": np.full((40, 60), 1000, np.uint16),
+        "depth_scale": 0.001,
+        "intrinsics": {"fx": 50.0, "fy": 50.0, "cx": 30.0, "cy": 20.0, "width": 60, "height": 40},
+        "joints": list(HOME),
+    }
+    viz.camera(frame, np.eye(4), np.zeros((5, 3)))
+    viz.scalar("fit/rms_mm", 1.0)
+    viz.rr.disconnect()
+    assert out.stat().st_size > 10_000

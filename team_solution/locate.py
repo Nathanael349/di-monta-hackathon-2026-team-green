@@ -62,6 +62,7 @@ from team_solution.door import (
 )
 from team_solution.hw_client import HardwareClient, HardwareError
 from team_solution.perceive import KNOB_VIEW, _look_at
+from team_solution.viz import Viz, VizLogHandler
 
 log = logging.getLogger(__name__)
 
@@ -235,23 +236,31 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--scale", type=float, default=0.1, help="speed factor: 0.1, 0.5, then 1")
     ap.add_argument("--record", action="store_true", help="save the frames (a few MB a look)")
     ap.add_argument("--out", type=Path, help="where to write (default data/locate/<time>)")
+    ap.add_argument("--viz", metavar="SPEC", help="a live 3D view (Rerun): web[:port], "
+                    "save:<file.rrd>, spawn, connect[:url]; see team_solution/viz.py")  # fmt: skip
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if not 0 < args.scale <= 1:
         ap.error("--scale must be in (0, 1]")
     out = args.out or OUT / time.strftime("%Y%m%d-%H%M%S")
     out.mkdir(parents=True, exist_ok=True)
+    viz = Viz(args.viz, "team_green_locate")
+    if viz.on:
+        logging.getLogger().addHandler(VizLogHandler(viz))
     try:
-        return run(args, out)
+        return run(args, out, viz)
     except (DoorError, HardwareError, ValueError) as err:
         log.error("stopped: %s", err)
         return 1
     except KeyboardInterrupt:
         log.warning("interrupted")
         return 130
+    finally:
+        viz.stop()
+        viz.hold()
 
 
-def run(args, out: Path) -> int:
+def run(args, out: Path, viz: Viz | None = None) -> int:
     if args.replay:
         from team_solution.sim_hw import SimHardware
 
@@ -263,6 +272,9 @@ def run(args, out: Path) -> int:
     cell, cad = DoorCell.load(), cabinet.CabinetCad.load(CELL_FILE)
     fast, slow = SPEED * args.scale, SLOW * args.scale
     results: dict = {}
+    viz = viz or Viz()
+    viz.setup(cell)
+    viz.follow(hw)
 
     # 1. from where the arm is
     frames = capture(hw, len(hw._frames) if args.replay else args.frames)
@@ -277,6 +289,7 @@ def run(args, out: Path) -> int:
     far = fit(frames, cad, cell, guess=guess, wide=args.wide)
     report("cabinet, from here", far)
     far["overlay_agree"] = overlay(frames[0], cad, cell, far["t"], out / "overlay_far.png")
+    _show(viz, "far", frames, t_fc, far, out / "overlay_far.png")
     results["far"] = far
     t = far["t"]
 
@@ -294,6 +307,7 @@ def run(args, out: Path) -> int:
         moved = np.linalg.norm(near["knob"] - knob) * 1000
         report(f"cabinet, at the knob (knob moved {moved:.1f} mm from the first fit)", near)
         near["overlay_agree"] = overlay(frames[0], cad, cell, near["t"], out / "overlay_near.png")
+        _show(viz, "near", frames, t_fc, near, out / "overlay_near.png")
         results["near"] = near
         t = near["t"]
 
@@ -304,6 +318,7 @@ def run(args, out: Path) -> int:
         check_range(cell, t)  # the door task's guard: outside, it stops here
         plan_open(cell, POP_DEG, cabinet=t)  # don't unlatch a door the task can't then open
         push = plan_push(cell, cabinet=t)
+        viz.stages([*push, back_home(push)])
         _go_home(hw, fast)
         for stage in push:
             _run(hw, stage, fast if stage.kind == "joints" else slow)
@@ -313,8 +328,20 @@ def run(args, out: Path) -> int:
         else:
             log.info("pushed: did the door pop? (it should stand ~10 deg ajar)")
         _run(hw, back_home(push), fast)
+        viz.cabinet(t, POP_DEG if truth is None else truth["deg"], "pushed")
     log.info("written to %s", out)
     return 0
+
+
+def _show(viz: Viz, what: str, frames, t_fc, r: dict, overlay_png: Path) -> None:
+    """The look on the 3D view: the camera, its images and cloud, the fit, the overlay."""
+    if not viz.on:
+        return
+    from PIL import Image
+
+    viz.camera(frames[0], t_fc, cloud_of(frames))
+    viz.fit(what, r)
+    viz.image(f"overlay_{what}", Image.open(overlay_png).convert("RGB"))
 
 
 def _save(out: Path, results: dict) -> None:

@@ -4,6 +4,10 @@ Newest first. One line per change that matters to a teammate or the jury.
 
 ## [Unreleased]
 
+- `--viz web` on `make locate` and `make door`: a live 3D view in the browser (Rerun, as in
+  ctrl_weld): the arm from its joints, the D455's pose, images and depth cloud, the CAD and the
+  fitted cabinet, each stage's cup path, the fit's numbers and the log. `make install-viz`;
+  `save:<file.rrd>` records it instead. Optional: without rerun the run goes on unchanged.
 - `make locate`: tests the localisation on the robot from wherever the arm was teleoped: the
   cabinet's ICP fit, then (`--near --push`) a refit from close and the knob pushed, every motion
   asked first. It writes an overlay of the fitted CAD on the colour image (green where the

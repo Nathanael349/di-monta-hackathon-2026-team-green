@@ -450,6 +450,12 @@ class Terminal:
         if self.lines.get():
             raise DoorError(f"stopped before: {step}")
 
+    def wait(self, prompt: str) -> None:
+        """Until Enter."""
+        self.drain()
+        print(prompt, end="", flush=True)
+        self.lines.get()
+
     def latched(self, hw) -> bool:
         try:
             self.lines.get_nowait()
@@ -461,7 +467,7 @@ class Terminal:
 
 def open_door(hw, cell: DoorCell, *, perceive: bool = False, cabinet=None, dry_run: bool = False,
               confirm=None, scale: float = 1.0, latched=None, before_open=None,
-              planner: Planner | None = None) -> dict:  # fmt: skip
+              planner: Planner | None = None, viz=None) -> dict:  # fmt: skip
     """
     Run it on ``hw`` (``HardwareClient``, or anything with its methods), from ``cell`` (the CAD's
     poses: the checked plan). Where the cabinet really is, if not there: ``perceive`` (the
@@ -472,7 +478,8 @@ def open_door(hw, cell: DoorCell, *, perceive: bool = False, cabinet=None, dry_r
     then 1). ``latched(hw)``: asked while opening; True stops it. ``before_open()``: called just
     before opening (the terminal: forget earlier Enters). ``planner``: plans the free moves
     (home, to the knob, to the door's edge, home again) around the cell, e.g. MoveIt; the
-    contact moves are the checked waypoints either way.
+    contact moves are the checked waypoints either way. ``viz``: a ``team_solution.viz.Viz``
+    (the 3D view); it follows the arm from here on (``viz.stop()`` ends that).
     Returns ``{"pop_deg", "open_deg"}`` (``open_deg``: planned), and the ``"cabinet"`` shift.
     """
     if not 0 < scale <= 1:
@@ -484,6 +491,13 @@ def open_door(hw, cell: DoorCell, *, perceive: bool = False, cabinet=None, dry_r
     eyes, ref = None, cell
     truth = _truth(hw)
     shut = truth["deg"] if truth else 0.0  # sim only: the truth; on the robot: shut, as found
+    if viz is None:
+        from team_solution.viz import Viz
+
+        viz = Viz()
+    if viz.cell is None:
+        viz.setup(ref)
+    viz.follow(hw)
     if planner is not None:
         planner.place(ref, None if cabinet is None else np.asarray(cabinet, float))
     confirm("home")
@@ -499,6 +513,7 @@ def open_door(hw, cell: DoorCell, *, perceive: bool = False, cabinet=None, dry_r
         cell = ref.moved(cabinet)
         if planner is not None:
             planner.place(ref, cabinet)
+    viz.cabinet(cabinet, shut, "perceived" if perceive else "CAD" if cabinet is None else "given")
     if dry_run:
         confirm("home")
         _go(hw, planner, HOME, shut, fast, "home")
@@ -506,7 +521,9 @@ def open_door(hw, cell: DoorCell, *, perceive: bool = False, cabinet=None, dry_r
 
     # 1. push the knob, if the door can then be opened: don't unlatch a door out of reach
     plan_open(ref, POP_DEG, cabinet=cabinet)
-    for stage in plan_push(ref, cabinet=cabinet):
+    push = plan_push(ref, cabinet=cabinet)
+    viz.stages(push)
+    for stage in push:
         confirm(stage.name)
         _run(hw, stage, fast if stage.kind == "joints" else slow, planner)
 
@@ -530,6 +547,8 @@ def open_door(hw, cell: DoorCell, *, perceive: bool = False, cabinet=None, dry_r
     # 3. grip the edge and swing it open until it latches: all of it, and every way off the
     # door, solved (and pinned) before the cup touches
     (to_edge, onto, swing), leaves = plan_open(ref, pop, cabinet=cabinet)
+    viz.cabinet(cabinet, pop, "popped")
+    viz.stages([to_edge, onto, swing], (60, 200, 255))
     confirm(f"grip the door's edge at {pop:.1f} deg")
     _run(hw, to_edge, fast, planner)
     _run(hw, onto, slow)
@@ -541,7 +560,9 @@ def open_door(hw, cell: DoorCell, *, perceive: bool = False, cabinet=None, dry_r
     confirm(f"open the door until it latches, at most {MAX_OPEN:g} deg (Enter = latched)")
     if before_open:
         before_open()
-    out["open_deg"] = deg = _swing(hw, swing, slow, latched)
+    out["open_deg"] = deg = _swing(hw, swing, slow, latched,
+                                   lambda d: viz.cabinet(cabinet, d, "opening"))  # fmt: skip
+    viz.stages(leaves[deg], (200, 120, 255))
 
     # 4. let go, home
     _check(hw.gripper("open"), "vacuum off")
@@ -554,14 +575,15 @@ def open_door(hw, cell: DoorCell, *, perceive: bool = False, cabinet=None, dry_r
     return out
 
 
-def _swing(hw, swing: Stage, speed: float, latched) -> float:
-    """Along the arc, ``CHUNK`` waypoints a move, asking ``latched`` after each. Returns the angle
-    reached (planned)."""
+def _swing(hw, swing: Stage, speed: float, latched, shown=lambda deg: None) -> float:
+    """Along the arc, ``CHUNK`` waypoints a move, asking ``latched`` after each (``shown(deg)``:
+    the 3D view). Returns the angle reached (planned)."""
     angles = swing.door[1:]  # at each waypoint
     reached = angles[0]
     for i in range(1, len(swing.waypoints), CHUNK):
         _check(hw.move_path(swing.waypoints[i : i + CHUNK], speed=speed), "swinging")
         reached = angles[min(i + CHUNK, len(angles)) - 1]
+        shown(reached)
         truth = _truth(hw)
         log.info("door: %.0f deg planned%s", reached,
                  f", {truth['deg']:.1f} true (sim only)" if truth else "")  # fmt: skip
@@ -588,8 +610,16 @@ def main(argv: list[str] | None = None, planner: Planner | None = None) -> int:
     ap.add_argument("--cabinet", nargs="+", type=float, metavar="DX DY YAW [LEAN_AWAY LEAN_X]",
                     help="sim only: where the cabinet is, if the MuJoCo cell was started with "
                          "it moved (its --cabinet); on the robot: --perceive")  # fmt: skip
+    ap.add_argument("--viz", metavar="SPEC", help="a live 3D view (Rerun): web[:port], "
+                    "save:<file.rrd>, spawn, connect[:url]; see team_solution/viz.py")  # fmt: skip
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    from team_solution.viz import Viz, VizLogHandler
+
+    viz = Viz(args.viz, "team_green_door")
+    if viz.on:
+        logging.getLogger().addHandler(VizLogHandler(viz))
+        viz.setup(DoorCell.load(args.cell), args.cell)
     hw = HardwareClient(args.url)
     term = Terminal() if sys.stdin.isatty() else None
     sim = sim_latched(args.latch_deg) if _truth(hw) is not None else None
@@ -603,7 +633,7 @@ def main(argv: list[str] | None = None, planner: Planner | None = None) -> int:
                         if args.cabinet else None,
                         dry_run=args.dry_run, confirm=term.ask if term and args.confirm else None,
                         scale=args.scale, latched=latched, planner=planner,
-                        before_open=term.drain if term else None)  # fmt: skip
+                        before_open=term.drain if term else None, viz=viz)  # fmt: skip
     except (DoorError, HardwareError, ValueError) as err:
         logging.error("stopped: %s", err)
         return 1
@@ -611,8 +641,12 @@ def main(argv: list[str] | None = None, planner: Planner | None = None) -> int:
         hw.stop()
         logging.warning("interrupted: robot stopped")
         return 130
-    logging.info("done: %s", {k: v for k, v in out.items() if k != "cabinet"})
-    return 0
+    else:
+        logging.info("done: %s", {k: v for k, v in out.items() if k != "cabinet"})
+        return 0
+    finally:
+        viz.stop()
+        viz.hold(term.wait if term else None)
 
 
 if __name__ == "__main__":
