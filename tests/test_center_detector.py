@@ -1,0 +1,66 @@
+"""Centre detector: heatmap peak back to the input image, the confidence gate, deprojection."""
+
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+torch = pytest.importorskip("torch")  # the detector's own venv; the team venv has no torch
+pytest.importorskip("torchvision")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vision/center_detector"))
+import predict  # noqa: E402
+import train_center_detector as t  # noqa: E402
+
+
+def fake_model(cell_xy, height):
+    """A 'network' whose handle heatmap has one peak in output cell cell_xy."""
+
+    def net(_x):
+        heat = torch.zeros(1, 2, t.H // t.STRIDE, t.W // t.STRIDE)
+        heat[0, 0, cell_xy[1], cell_xy[0]] = height
+        return heat
+
+    return t, net
+
+
+def test_peak_maps_back_to_the_input_image():
+    # a 1280x720 frame fills the 640x360 canvas exactly: scale 0.5, no padding
+    hits = predict.locate(fake_model((40, 30), 0.9), np.zeros((720, 1280, 3), np.uint8))
+    assert hits["handle_center"].pixel == (40 * t.STRIDE / 0.5, 30 * t.STRIDE / 0.5)
+    assert hits["nut_center"] is None  # its heatmap is flat: not found
+
+
+def test_low_peak_is_not_found():
+    hits = predict.locate(fake_model((40, 30), 0.1), np.zeros((720, 1280, 3), np.uint8))
+    assert hits["handle_center"] is None
+
+
+def test_depth_gives_camera_point():
+    k = {"fx": 640.0, "fy": 640.0, "cx": 640.0, "cy": 360.0}
+    meta = {"intrinsics": k, "depth_scale": 0.001}
+    depth = np.full((720, 1280), 800, np.uint16)  # 0.8 m everywhere
+    hit = predict.locate(fake_model((80, 45), 0.9), np.zeros((720, 1280, 3), np.uint8), depth, meta)
+    u, _ = hit["handle_center"].pixel
+    assert hit["handle_center"].point_cam == pytest.approx([(u - 640) * 0.8 / 640, 0.0, 0.8])
+    assert hit["handle_center"].point_base is None  # no wrist pose in this meta
+
+
+MODEL = Path(__file__).resolve().parents[1] / "vision/center_detector/center_detector.pt"
+FRAMES = Path(__file__).resolve().parents[1] / "data/vision_metal_v1/captures"
+
+
+@pytest.mark.skipif(not FRAMES.exists(), reason="needs the D405 captures in data/ (team drive)")
+def test_shipped_model_finds_each_part_and_only_that_part():
+    """Smoke test of the committed model on two frames it was trained on: catches a broken or
+    swapped model file, not a measure of accuracy (that is the held-out table in the README)."""
+    import cv2
+
+    model = predict.load(MODEL)
+    handle = cv2.imread(str(FRAMES / "handle_day1/20261209T155549_665262Z_043_color.png"))
+    nut = cv2.imread(str(FRAMES / "nut_day1/20261209T160229_734762Z_030_color.png"))
+    on_handle, on_nut = predict.locate(model, handle), predict.locate(model, nut)
+    assert on_handle["handle_center"] is not None and on_handle["nut_center"] is None
+    assert on_nut["nut_center"] is not None and on_nut["handle_center"] is None
+    x, y = on_handle["handle_center"].pixel
+    assert abs(x - 499) < 20 and abs(y - 322) < 20  # the labelled key cylinder (line 25)
