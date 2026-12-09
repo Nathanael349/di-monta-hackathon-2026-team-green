@@ -178,7 +178,8 @@ make door DOOR_ARGS="--confirm --scale 0.1 --viz web"
 make locate LOCATE_ARGS="--viz save:data/locate.rrd"   # a file: `rerun data/locate.rrd` later
 ```
 
-`web` serves the viewer from the script itself (9090 for the page, 9876 for the data); it
+`web` serves the viewer from the script itself (9090 for the page, 9876 for the data, or the
+next free ports: it logs the URL); it
 keeps serving after the run until you press Enter. From a laptop:
 `ssh -L 9090:localhost:9090 -L 9876:localhost:9876 <hardware PC>`, then the same URL. Other
 modes: `web:<port>`, `spawn` (the native viewer), `connect[:url]` (one already running).

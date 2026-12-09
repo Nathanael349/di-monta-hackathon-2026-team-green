@@ -23,6 +23,7 @@ last depth cloud, ``world/plan/<stage>`` the cup's path of each stage, ``metrics
 from __future__ import annotations
 
 import logging
+import socket
 import sys
 import threading
 import time
@@ -37,6 +38,21 @@ WEB_PORT, GRPC_PORT = 9090, 9876
 GREY, GREEN, BLUE = (150, 150, 155, 90), (40, 200, 60, 140), (60, 120, 255, 160)
 YELLOW, ORANGE, ARM = (255, 220, 0), (255, 140, 0), (110, 160, 210)
 ARM_RADII = (0.075, 0.07, 0.06, 0.05, 0.045, 0.04)  # m, drawn: shoulder .. wrist 3
+
+
+def free_port(port: int, tries: int = 20) -> int:
+    """``port``, or the next one up that nothing listens on (e.g. 9090 taken on the hardware
+    PC)."""
+    for p in range(port, port + tries):
+        with socket.socket() as s:
+            try:
+                s.bind(("0.0.0.0", p))
+            except OSError:
+                continue
+            if p != port:
+                log.info("3D view: port %d is taken, using %d", port, p)
+            return p
+    raise OSError(f"ports {port}-{port + tries - 1} are all taken")
 
 
 def arm_points(joints) -> tuple[list[np.ndarray], np.ndarray]:
@@ -81,25 +97,32 @@ class Viz:
         except ImportError:
             log.warning("--viz: rerun isn't installed (make install-viz); no 3D view")
             return
-        self.rr = rr
-        rr.init(app, default_blueprint=_blueprint(rrb))
         kind, _, arg = spec.partition(":")
-        self.kind = kind
+        if kind not in ("web", "save", "spawn", "connect"):
+            raise ValueError(f"--viz {spec}: web[:port], save:<file>, spawn or connect[:url]")
+        try:
+            self._start(rr, rrb, app, kind, arg)
+        except Exception as err:  # a view that won't start must not stop the run
+            log.warning("--viz %s: no 3D view: %s", spec, err)
+            return
+        self.rr, self.kind = rr, kind
+
+    @staticmethod
+    def _start(rr, rrb, app: str, kind: str, arg: str) -> None:
+        rr.init(app, default_blueprint=_blueprint(rrb))
         if kind == "web":
-            uri = rr.serve_grpc(grpc_port=GRPC_PORT)
-            port = int(arg) if arg else WEB_PORT
+            uri = rr.serve_grpc(grpc_port=free_port(GRPC_PORT))
+            port = free_port(int(arg) if arg else WEB_PORT)
             rr.serve_web_viewer(web_port=port, open_browser=False, connect_to=uri)
-            log.info("3D view: open http://localhost:%d/?url=%s", port, uri.replace("+", "%2B"))
+            log.info("3D view: open http://localhost:%d", port)
         elif kind == "save":
             path = arg or "data/run.rrd"
             rr.save(path)
             log.info("3D view: recording to %s (open with: rerun %s)", path, path)
         elif kind == "spawn":
             rr.spawn()
-        elif kind == "connect":
-            rr.connect_grpc(arg or None)
         else:
-            raise ValueError(f"--viz {spec}: web[:port], save:<file>, spawn or connect[:url]")
+            rr.connect_grpc(arg or None)
         rr.log("world", rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
 
     @property
