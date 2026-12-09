@@ -388,3 +388,59 @@ def test_door_task_stops_before_moving_for_a_cabinet_outside_the_checked_range()
     with pytest.raises(DoorError, match="dx_m"):
         open_door(arm, DoorCell.load(), cabinet=far)
     assert arm.moves == [HOME]  # home only, from where it was
+
+
+def test_locate_finds_the_cabinet_from_a_teleop_pose_and_pushes_the_knob(tmp_path, monkeypatch):
+    """team_solution.locate on the cell over HTTP, the cabinet moved: from a pose the arm was
+    left at, the fit, the refit from close, the push; then the recorded frames replayed."""
+    from mujoco_cell.door_plan import CLEAR, Clearance
+    from team_solution import locate
+    from team_solution.door import HOME, DoorCell, plan_push
+    from team_solution.perceive import _far_view
+
+    truth = w.cabinet_offset(0.03, -0.02, 2.0)
+    model, data = w.build(cabinet=truth)
+    hw = MujocoHardware(model, data)
+    hw.rate = 6.0
+    stop = threading.Event()
+    loop = threading.Thread(target=hw.loop, kwargs={"until": stop}, daemon=True)
+    loop.start()
+    hw.running.wait(5)
+    server = serve(hw, port=0)
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    cell = DoorCell.load()
+    monkeypatch.setattr("builtins.input", lambda prompt="": "")  # Enter at every question
+    try:
+        client = HardwareClient(url, timeout=60)
+        client.move_joints(_far_view(cell, w.hand_eye()), speed=0.6)  # where teleop left it
+        out = tmp_path / "run"
+        code = locate.main(["--url", url, "--push", "--scale", "1", "--record", "--frames", "1",
+                            "--out", str(out)])  # fmt: skip
+    finally:
+        server.shutdown()
+        stop.set()
+        loop.join(5)
+    assert code == 0
+    fit = json.loads((out / "fit.json").read_text())
+    knob = np.array(fit["near"]["knob"])
+    assert np.linalg.norm(knob - cell.moved(truth).knob) < 0.005, knob
+    assert not fit["near"]["accepted"]  # within the checked range
+    assert fit["far"]["overlay_agree"] > 0.8 and fit["near"]["overlay_agree"] > 0.8
+    assert hw.door()["deg"] > 3 and not hw.door()["locked"]  # pushed: popped
+    assert np.allclose(hw.joints(), HOME, atol=1e-6)
+    assert (out / "overlay_far.png").exists() and (out / "overlay_near.png").exists()
+    # the way back home after the push keeps clear, the door ajar
+    push = plan_push(cell, cabinet=truth)
+    c = Clearance(w.build(cabinet=truth)[0])
+    best = c.stage(push[-1].waypoints[-1], locate.back_home(push))
+    assert min(best.values())[0] >= CLEAR, best
+    # at the desk: the recorded frames give the same fit
+    assert locate.main(["--replay", str(out / "far"), "--out", str(tmp_path / "desk")]) == 0
+    again = json.loads((tmp_path / "desk" / "fit.json").read_text())
+    assert np.linalg.norm(np.array(again["far"]["knob"]) - fit["far"]["knob"]) < 0.002
+
+
+def test_the_calibration_fallback_is_the_cells():
+    from team_solution.cabinet import CALIBRATED_T_FLANGE_CAM
+
+    assert np.allclose(CALIBRATED_T_FLANGE_CAM, w.T_FLANGE_CAM)

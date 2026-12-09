@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial import cKDTree
 
-from team_solution.geometry import posture_to_matrix, rotvec_to_matrix
+from team_solution.geometry import fk_matrix, posture_to_matrix, rotvec_to_matrix
 from team_solution.scene import CAD_DIR, read_stl
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -76,15 +76,40 @@ class CabinetCad:
 # ---------------------------------------------------------------- the camera
 
 
+# our hand-eye calibration of the wrist D455 (slot 8.12., OpenCV camera frame: x right, y down,
+# z forward), the last resort when neither the server nor data/hand_eye.json has one. The same as
+# mujoco_cell.world.T_FLANGE_CAM (a test checks)
+CALIBRATED_T_FLANGE_CAM = np.array(
+    [
+        [-0.01723, -0.98798, -0.15360, -0.07633],
+        [0.99983, -0.01593, -0.00969, 0.01200],
+        [0.00712, -0.15374, 0.98809, 0.01215],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
+)
+
+
 def flange_cam(frame: dict) -> np.ndarray:
-    """``T_flange_cam`` (4x4): the frame's ``extrinsics``, or, when the server has none, our
-    calibration in ``data/hand_eye.json``."""
-    t = frame.get("extrinsics")
-    if t is None:
-        if not HAND_EYE.exists():
-            raise ValueError("camera not calibrated: no extrinsics and no data/hand_eye.json")
-        t = json.loads(HAND_EYE.read_text())["extrinsics"]
-    return np.asarray(t, float)
+    """``T_flange_cam`` (4x4): the frame's ``extrinsics``; when the server has none, our
+    calibration in ``data/hand_eye.json``, else ``CALIBRATED_T_FLANGE_CAM`` (logged)."""
+    return hand_eye_source(frame)[0]
+
+
+def hand_eye_source(frame: dict) -> tuple[np.ndarray, str]:
+    """``(T_flange_cam, where it came from)``: see ``flange_cam``."""
+    if frame.get("extrinsics") is not None:
+        return np.asarray(frame["extrinsics"], float), "the server (extrinsics)"
+    if HAND_EYE.exists():
+        return np.asarray(json.loads(HAND_EYE.read_text())["extrinsics"], float), str(HAND_EYE)
+    return CALIBRATED_T_FLANGE_CAM.copy(), "our slot-8.12 calibration (cabinet.py)"
+
+
+def frame_flange(frame: dict) -> np.ndarray:
+    """The flange (4x4, base frame) when the frame was taken: the server's ``flange_posture``,
+    or, if a server doesn't send it, our kinematics from the frame's ``joints`` (a few mm off)."""
+    if frame.get("flange_posture") is not None:
+        return posture_to_matrix(frame["flange_posture"])
+    return fk_matrix(frame["joints"])
 
 
 def depth_cloud(frame: dict, stride: int = 2, t_flange_cam=None) -> np.ndarray:
@@ -97,7 +122,7 @@ def depth_cloud(frame: dict, stride: int = 2, t_flange_cam=None) -> np.ndarray:
     cam = np.column_stack([(u - k["cx"]) * z / k["fx"], (v - k["cy"]) * z / k["fy"], z])
     t = flange_cam(frame) if t_flange_cam is None else np.asarray(t_flange_cam, float)
     if frame.get("camera_mount", "wrist") == "wrist":
-        t = posture_to_matrix(frame["flange_posture"]) @ t
+        t = frame_flange(frame) @ t
     return voxel_down(cam @ t[:3, :3].T + t[:3, 3])
 
 
@@ -154,23 +179,42 @@ def icp(
     return np.linalg.inv(a), rms, frac
 
 
-def fit_cabinet(cloud, cad: CabinetCad, cell, t0=None, near=None, radius: float = 0.3):
+def fit_cabinet(cloud, cad: CabinetCad, cell, t0=None, near=None, radius: float = 0.3,
+                guess=None, wide: bool = False):  # fmt: skip
     """
     The cabinet's pose correction ``t`` (real = ``t`` @ CAD placement) from a cloud of the door
-    shut, with ``(rms, inlier fraction)``. Without ``t0``: ICP from several starts (turned up to
-    +-8 deg, 8 cm nearer and further), the best kept; it finds a cabinet up to about 10 cm and
-    8 deg from the CAD. ``near``: fit only within ``radius`` of this point (base frame), for a
-    close view, from ``t0``.
+    shut, with ``(rms, inlier fraction)``. Without ``t0``: ICP from several starts around
+    ``guess`` (4x4, None: the CAD's pose), turned up to +-8 deg, 8 cm nearer and further, the
+    best kept; it finds a cabinet up to about 10 cm and 8 deg from the guess. ``wide``: starts
+    up to +-30 deg and +-30 cm (slower), for a cell further from the CAD. ``near``: fit only
+    within ``radius`` of this point (base frame), for a close view, from ``t0``.
     """
     door, door_n = cad.door_in_base(cell)
     model, model_n = np.vstack([cad.body, door]), np.vstack([cad.body_n, door_n])
     if t0 is None:
-        scene = _around(cloud, model, np.eye(4), margin=0.2)
+        g = np.eye(4) if guess is None else np.asarray(guess, float)
+        scene = _around(cloud, model, g, margin=0.5 if wide else 0.2)
+        if len(scene) < 100:
+            raise ValueError(f"only {len(scene)} depth points where the cabinet should be: "
+                             "does the camera see it? (--guess, --wide)")  # fmt: skip
         some = scene[np.random.default_rng(0).permutation(len(scene))[:5000]]
-        centre, out = cell.door_point(DOOR_MIDDLE), cell.door_frame(0.0)[1][:, 2]
+        centre, out = (
+            g[:3, :3] @ cell.door_point(DOOR_MIDDLE) + g[:3, 3],
+            g[:3, :3] @ cell.door_frame(0.0)[1][:, 2],
+        )
+        side = np.cross([0.0, 0.0, 1.0], out)
+        if wide:
+            shifts = [
+                out * a + side * b
+                for a in (-0.3, -0.15, 0, 0.15, 0.3)
+                for b in (-0.3, -0.15, 0, 0.15, 0.3)
+            ]
+            yaws = np.arange(-30, 31, 7.5)
+        else:
+            shifts, yaws = [out * d for d in STARTS_OUT], STARTS_YAW
         tree = cKDTree(model)
-        fits = [icp(some, model, model_n, _turned(centre, yaw, out * d), (0.05, 0.02, 0.01), 8,
-                    tree=tree) for yaw in STARTS_YAW for d in STARTS_OUT]  # fmt: skip
+        fits = [icp(some, model, model_n, _turned(centre, yaw, d) @ g, (0.05, 0.02, 0.01), 8,
+                    tree=tree) for yaw in yaws for d in shifts]  # fmt: skip
         best = max(fits, key=lambda fit: fit[2])
         return icp(scene, model, model_n, best[0], (0.01, 0.005), tree=tree)
     scene = _around(cloud, model, t0, margin=0.15)

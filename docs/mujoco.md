@@ -137,6 +137,31 @@ you **press Enter** in the terminal; put your sensor's check in its place (`latc
 to the door's edge, home again) planned by MoveIt around the cell instead of the fixed joint
 moves; see [ros_docker.md](ros_docker.md#the-door-task-with-moveit).
 
+### Testing the localisation on the robot
+
+`make locate` (`team_solution/locate.py`) tests the camera part alone. Teleop the arm to where
+the D455 sees the cabinet's front (0.8-1.5 m away; it reads no depth nearer than 0.4 m), then:
+
+```bash
+make locate                                         # look only: no motion
+make locate LOCATE_ARGS="--near"                    # + move to 0.5 m off the knob, refit
+make locate LOCATE_ARGS="--near --push"             # + push the knob (the door task's plan)
+make locate LOCATE_ARGS="--guess 0.2 0 10 --wide"   # the cabinet far from the CAD's pose
+make locate LOCATE_ARGS="--record"                  # keep the frames for the desk
+python -m team_solution.locate --replay data/locate/<time>/far   # at the desk
+```
+
+For each fit it logs where the cabinet is against the CAD (the numbers `CHECKED` limits), the
+rms and inlier share, whether the door task would accept it, the knob's position, and which
+hand-eye it used: the server's `extrinsics`, else `data/hand_eye.json`, else our slot-8.12.
+calibration. It writes `data/locate/<time>/overlay_*.png`: the fitted CAD on the colour image
+where the camera sees it, green where the measured depth agrees within 1.5 cm, red where not,
+the knob yellow. Mostly green and on the cabinet: camera model, hand-eye and fit agree. Shifted
+and red: check the hand-eye first. Every motion asks first and runs at `--scale` 0.1 by
+default. The moves to the knob view and, before `--push`, to home are plain joint moves from
+where you left the arm, **not collision-checked**: leave it with a free way home and watch.
+From home, the push is the door task's checked plan, and it goes back home the way it came.
+
 ### On the robot
 
 The robot gets the same commands. In your slot, with a hand on the e-stop, raising the speed

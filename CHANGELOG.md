@@ -4,6 +4,11 @@ Newest first. One line per change that matters to a teammate or the jury.
 
 ## [Unreleased]
 
+- `make locate`: tests the localisation on the robot from wherever the arm was teleoped: the
+  cabinet's ICP fit, then (`--near --push`) a refit from close and the knob pushed, every motion
+  asked first. It writes an overlay of the fitted CAD on the colour image (green where the
+  depth agrees) and can record frames for the desk (`--replay`). ICP can start from a guess
+  (`--guess`) or search wider (`--wide`); the hand-eye falls back to our calibration.
 - Door task plans its free moves with MoveIt: `make door-moveit` (the ROS node `door_task`)
   plans home, to the knob, to the door's edge and home again around the cell's CAD (cabinet at
   the found pose, door at its angle, table, floor, tool), with 2.5 cm padding; the contact
