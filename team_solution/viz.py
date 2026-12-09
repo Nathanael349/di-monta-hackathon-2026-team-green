@@ -114,7 +114,8 @@ class Viz:
             uri = rr.serve_grpc(grpc_port=free_port(GRPC_PORT))
             port = free_port(int(arg) if arg else WEB_PORT)
             rr.serve_web_viewer(web_port=port, open_browser=False, connect_to=uri)
-            log.info("3D view: open http://localhost:%d", port)
+            data = uri.replace("127.0.0.1", "localhost").replace("+", "%2B")
+            log.info("3D view: open http://localhost:%d/?url=%s", port, data)
         elif kind == "save":
             path = arg or "data/run.rrd"
             rr.save(path)
