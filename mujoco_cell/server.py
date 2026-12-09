@@ -9,8 +9,8 @@ Anything that talks to the hardware server talks to this instead, unchanged:
 ``HardwareClient("http://localhost:8081")``, ``make run URL=http://localhost:8081``, and MoveIt
 through ``make ros-mujoco``. Checks and refusals are SimHardware's, the same as the server's.
 Motions take their real time and are shown in the window; ``hw.rgbd()`` renders the D455.
-``--cabinet DX DY YAW`` moves the cabinet away from where the CAD (and ``door_cell.json``) has
-it, for perception to find; ``--depth-noise`` adds noise to the depth. Suction:
+``--cabinet DX DY YAW [LEAN_AWAY LEAN_X]`` moves the cabinet away from where the CAD (and
+``door_cell.json``) has it; ``--depth-noise`` adds noise to the depth. Suction:
 ``hw.gripper("close")`` switches the vacuum on (tool output 0), ``"open"`` off. With the vacuum
 on, the cup grips the door when it comes within reach of it. The door is latched until the top
 of its knob is pushed in. ``state()["door"]`` is the simulated truth.
@@ -340,9 +340,10 @@ def serve(hw: MujocoHardware, port: int = PORT) -> ThreadingHTTPServer:
 
 
 def add_cabinet_args(ap: argparse.ArgumentParser) -> None:
-    ap.add_argument("--cabinet", nargs=3, type=float, default=[0.0, 0.0, 0.0],
-                    metavar=("DX", "DY", "YAW"),
-                    help="move the cabinet from where the CAD has it: m, m, deg")  # fmt: skip
+    ap.add_argument("--cabinet", nargs="+", type=float, default=[0.0, 0.0, 0.0],
+                    metavar="DX DY YAW [LEAN_AWAY LEAN_X]",
+                    help="move the cabinet from where the CAD has it: m, m, deg [, deg, deg]: "
+                         "world.cabinet_offset")  # fmt: skip
     ap.add_argument("--depth-noise", type=float, default=0.0,
                     help="depth noise, m at 1 m (grows with distance squared)")  # fmt: skip
 

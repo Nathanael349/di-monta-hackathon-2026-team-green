@@ -20,7 +20,11 @@ so the simulation and the robot get the same commands.
 
 The motions are a plan: ``plan_push`` and ``plan_open`` give its stages (waypoints, the door's
 angle, whether the cup may touch), ``open_door`` runs them, and ``mujoco_cell.door_plan`` checks
-the same stages for collisions with the cell and the arm itself (a test keeps 2 cm). Why the
+the same stages for collisions with the cell and the arm itself (a test keeps 1.5 cm), for the
+CAD's cabinet and for cabinets moved and tilted from it within ``CHECKED``. A cabinet found
+elsewhere (``--perceive``) gets the plan solved again, each waypoint pinned to its twin in the
+checked plan; further than ``CHECKED``, or an arm shape that changes, stops the task before the
+arm moves. Why the
 free edge: holding the front, the arm can't follow the door past about 85 deg (the front then
 faces away and the forearm, reaching round the door, hits it), and the wrist's camera hits the
 forearm from about 50 deg. The edge faces the robot more as the door opens, and the cup lands on
@@ -42,7 +46,7 @@ from pathlib import Path
 
 import numpy as np
 
-from team_solution.geometry import ik, matrix_to_posture, rotvec_to_matrix
+from team_solution.geometry import ik, matrix_to_posture, matrix_to_rotvec, rotvec_to_matrix
 from team_solution.hw_client import HardwareClient, HardwareError
 
 log = logging.getLogger(__name__)
@@ -56,15 +60,36 @@ STEP = 2.0  # deg between the swing's waypoints
 CHUNK = 2  # waypoints per move while opening: ``latched`` is asked after each (4 deg)
 LIMIT = 2 * np.pi - 0.05  # rad: the joints' limit, less a margin
 # the knob: the cup meets the front edge of the plate's upper half, turned away from the door
-KNOB_PUSH = 0.0045  # m the cup pushes the knob's top back: it turns ~24 deg (releases at 15)
+KNOB_PUSH = 0.007  # m the cup pushes the knob's top back: it turns ~22 deg (releases at 15)
 KNOB_TILT = np.radians(50)  # the cup turned away from the door: the ECBPi (76 mm) clears it
+# ... and down: a level cup square to the arm's plane is the wrist's singularity (joint 5 at 0),
+# where joints 4 and 6 turn freely: a 4 deg lean spun them 1.9 rad. Pitched, joint 5 is at -0.26
+KNOB_PITCH = np.radians(15)
 KNOB_SEED = [0.77, -0.77, 1.38, -3.75, -0.25, 3.14]  # IK seed: elbow up, camera away from the door
 # the grip on the door's free edge, chosen by mujoco_cell.door_plan's search: the most clearance
 GRIP_ROLL = np.radians(270)  # the cup's turn about its axis (0: its x as near up as can be)
 GRIP_SEED = [0.85, -0.58, 0.91, -0.34, -0.58, 0.0]  # IK seed at the start of the swing
-APPROACH = (0.15, 0.05)  # m off the edge, along its normal, before the cup touches
-LEAVE = (0.12, 0.30)  # m off the edge after letting go; the second also 0.25 m up
+# m (out of the edge, in front of the door) before the cup touches: in on a diagonal. Straight
+# out of a nearly shut door's edge is beside the cabinet, out of reach if it stands 5 cm further
+APPROACH = ((0.10, 0.10), (0.03, 0.03))
+# m (out, up, front) off the edge after letting go: out on the same diagonal, then up and further
+# out. Straight out reached beside the cabinet at small angles, and folded the elbow onto the wrist
+# at about 86 deg (the edge then faces the robot) with the cabinet 5 cm nearer
+LEAVE = ((0.05, 0.0, 0.05), (0.10, 0.20, 0.10))
 FOLD = [-2.6, 2.0, -0.7, -np.pi / 2]  # joints 2-5: tucked in, clear of itself and the open door
+DOOR_FOOT = np.array([0.3025, 0.0, 0.1147])  # door frame: on the floor under its front centre
+IK_ITERATIONS = 2000  # the knob is near the arm's reach, where IK converges slowly
+# A cabinet away from the CAD: the plan is solved again, each waypoint pinned to its twin in the
+# checked plan (same arm shape, moved a little). mujoco_cell.door_plan checked that over a range
+# of cabinet poses; outside it, or a waypoint further than MAX_SHIFT from its twin, the task stops
+MAX_SHIFT = np.pi / 2  # rad, any joint: further is a different shape, even if the signs agree
+PIN_STEPS = 8  # the cabinet moved from the CAD's pose to where it was found in this many steps
+CHECKED = {  # (min, max): the cabinet poses mujoco_cell.door_plan --range checked; cabinet_shift
+    "dx_m": (-0.05, 0.05), "dy_m": (-0.05, 0.05), "turn_deg": (-3.0, 3.0),
+    "lean_away_deg": (-4.0, 4.0), "lean_x_deg": (-4.0, 4.0),
+    "up_m": (-0.01, 0.01),  # not in the study: it stands on the floor, this is the fit's noise
+}  # fmt: skip
+POP_RANGE = (3.0, 14.0)  # deg: the door's angle at the grip, as checked
 
 
 class DoorError(RuntimeError):
@@ -133,38 +158,91 @@ def _pose(cell: DoorCell, tip, z_axis, x_hint, roll: float = 0.0) -> np.ndarray:
     return t
 
 
-def _ik(poses, seed) -> list[list[float]]:
-    """Joints for each flange pose, each the solution nearest the one before, within limits."""
+def _ik(poses, seed, what: str = "") -> list[list[float]]:
+    """Joints for each flange pose, each the solution nearest the one before, from ``seed``."""
     out = []
     for t in poses:
-        q = ik(matrix_to_posture(t), seed)
-        if q is None:
-            raise DoorError(f"no IK solution for the flange at {np.round(t[:3, 3], 3)}")
-        q = np.asarray(seed) + (np.asarray(q) - seed + np.pi) % (2 * np.pi) - np.pi  # nearest turn
-        q -= np.sign(q) * 2 * np.pi * (np.abs(q) > LIMIT)  # ... within the joints' +-360 deg
-        out.append(seed := [float(v) for v in q])
+        out.append(seed := _solve(t, seed, what))
     return out
 
 
-def plan_knob(cell: DoorCell) -> list[list[float]]:
-    """Joints to approach the knob, touch it, turn it (top pushed back), clear the door."""
+def _solve(t, near, what: str = "") -> list[float]:
+    """Joints for flange pose ``t``: the solution nearest ``near``, within the joints' limits."""
+    q = None
+    # at the wrist's singularity (joint 5 at 0) IK converges slowly, if at all: start it off to
+    # either side, with more iterations
+    goal = matrix_to_posture(t)
+    for nudge, n in ((0.0, 1), (0.3, 2), (-0.3, 2), (0.6, 3), (-0.6, 3)):
+        q = ik(goal, np.add(near, [0, 0, 0, 0, nudge, 0]), iterations=n * IK_ITERATIONS)
+        if q is not None:
+            break
+    if q is None:
+        raise DoorError(f"{what}: no IK solution for the flange at {np.round(t[:3, 3], 3)}")
+    near = np.asarray(near, float)
+    q = near + (np.asarray(q) - near + np.pi) % (2 * np.pi) - np.pi  # nearest turn
+    q -= np.sign(q) * 2 * np.pi * (np.abs(q) > LIMIT)  # ... within the joints' +-360 deg
+    return [float(v) for v in q]
+
+
+def _part(t: np.ndarray, s: float) -> np.ndarray:
+    """``s`` (0-1) of the way from no move to the move ``t`` (4x4)."""
+    out = np.eye(4)
+    out[:3, :3] = rotvec_to_matrix(matrix_to_rotvec(t[:3, :3]) * s)
+    out[:3, 3] = t[:3, 3] * s
+    return out
+
+
+def _pinned(poses_of, ref: DoorCell, cabinet, seed, what: str) -> list[list[float]]:
+    """
+    Joints for ``poses_of(cell)`` with the cabinet at ``cabinet`` (4x4; None: the CAD's), as the
+    same arm shapes as the checked plan (``poses_of(ref)`` from ``seed``): the cabinet moved
+    from the CAD's pose to ``cabinet`` in ``PIN_STEPS``, each waypoint solved from where it was
+    the step before. A waypoint that can't follow, or comes out as another shape (elbow or
+    wrist flipped) or further than ``MAX_SHIFT`` from its twin, stops the task: ``DoorError``.
+    """
+    pins = _ik(poses_of(ref), seed, what)
+    if cabinet is None:
+        return pins
+    q = pins
+    for s in np.linspace(0, 1, PIN_STEPS + 1)[1:]:
+        poses = poses_of(ref.moved(_part(cabinet, s)))
+        q = [_solve(t, near, what) for t, near in zip(poses, q, strict=True)]
+    for i, (a, b) in enumerate(zip(q, pins, strict=True)):
+        # the elbow's side by joint 3's sign; the wrist's by joints 4 and 6 (a flip turns both by
+        # half a turn). Not by joint 5's sign: the swing takes it through 0, where it is the same
+        # shape on either side
+        shift = np.abs(np.subtract(a, b)).max()
+        if np.sign(a[2]) != np.sign(b[2]) or shift > MAX_SHIFT:
+            raise DoorError(f"{what}: waypoint {i} is another arm shape than the checked plan's "
+                            f"({shift:.2f} rad off): not checked for collisions")  # fmt: skip
+    return q
+
+
+def _knob_poses(cell: DoorCell) -> list[np.ndarray]:
+    """Flange poses: approach the knob, touch it, turn it (top pushed back), clear the door."""
     k_pos, k_rot = cell.knob, cell.knob_rot
     # the cup meets the front edge of the plate's upper half and pushes it back, along the door's
     # side (tangentially): the knob turns about its stem
     face = k_pos + k_rot @ [0.005, 0.033, 0.0125]  # high: the lever is the cup's lowest point
     push = -k_rot[:, 2]
     axis = np.cos(KNOB_TILT) * push - np.sin(KNOB_TILT) * k_rot[:, 0]
+    axis = np.cos(KNOB_PITCH) * axis + np.sin(KNOB_PITCH) * np.array([0, 0, -1.0])
     side = [1, 0, 0]  # the camera on the far side from the door
     poses = [_pose(cell, face - axis * s, axis, side) for s in (0.10, 0.003)]  # approach, touch
     poses.append(_pose(cell, face + push * KNOB_PUSH, axis, side))
     # clear of the door's edge, which comes forward when the door pops open: out and towards us
     poses.append(_pose(cell, face + k_rot @ [0.15, 0, 0.3], axis, side))
-    return _ik(poses, KNOB_SEED)
+    return poses
 
 
-def plan_push(cell: DoorCell, pop_deg: float = POP_DEG) -> list[Stage]:
+def plan_knob(ref: DoorCell, cabinet=None) -> list[list[float]]:
+    """Joints for ``_knob_poses``, the cabinet at ``cabinet`` (None: the CAD's ``ref``)."""
+    return _pinned(_knob_poses, ref, cabinet, KNOB_SEED, "the knob")
+
+
+def plan_push(ref: DoorCell, pop_deg: float = POP_DEG, cabinet=None) -> list[Stage]:
     """From home: to the knob, push its top back, back off clear of the door as it pops."""
-    k = plan_knob(cell)
+    k = plan_knob(ref, cabinet)
     return [
         Stage("to the knob", "joints", [k[0]], [0, 0]),
         Stage("push the knob", "path", k[1:3], [0, 0, 0], contact=True),
@@ -172,35 +250,101 @@ def plan_push(cell: DoorCell, pop_deg: float = POP_DEG) -> list[Stage]:
     ]
 
 
-def _on_edge(cell: DoorCell, deg: float, off: float, up: float = 0.0) -> np.ndarray:
-    """The cup square to the door's free edge at the grab point, ``off`` (m) out of it."""
+def _on_edge(cell: DoorCell, deg: float, off: float, up: float = 0.0,
+             front: float = 0.0) -> np.ndarray:  # fmt: skip
+    """
+    The cup on the door's free edge at the grab point, ``off`` (m) out of it (``up``, and
+    ``front`` of the door: towards the robot), its axis the edge's
+    normal made horizontal. Square to the edge on an upright cabinet; on a leaning one up to the
+    lean off square. Why: the swing turns the cup's axis through the wrist's singularity (joint 5
+    at 0, about 48 deg into the swing). A horizontal axis goes straight through it with the wrist
+    still; one tilted by the lean passes beside it, and the wrist must then turn half over
+    within a few degrees of the swing (the cup left the arc by 36 mm at a 2 deg lean).
+    """
     _, r = cell.door_frame(deg)
-    tip = cell.door_point(cell.grab + cell.normal * off, deg) + [0, 0, up]
-    return _pose(cell, tip, -(r @ cell.normal), [0, 0, 1], GRIP_ROLL)
+    out = r @ cell.normal
+    out = np.array([out[0], out[1], 0.0]) / np.hypot(out[0], out[1])
+    ahead = np.array([r[0, 2], r[1, 2], 0.0]) / np.hypot(r[0, 2], r[1, 2])  # the door's front
+    tip = cell.door_point(cell.grab, deg) + out * off + ahead * front + [0, 0, up]
+    return _pose(cell, tip, -out, [0, 0, 1], GRIP_ROLL)
 
 
-def plan_open(cell: DoorCell, start_deg: float, seed=None, end_deg: float = MAX_OPEN):
-    """From clear of the knob: onto the door's edge with the door at ``start_deg``, and the swing
-    to ``end_deg``, one waypoint per ``STEP`` (the swing's stage has its ``angles``)."""
+def _open_poses(cell: DoorCell, start_deg: float, end_deg: float):
     angles = [float(a) for a in np.r_[np.arange(start_deg, end_deg, STEP), end_deg]]
-    poses = [_on_edge(cell, start_deg, off) for off in APPROACH]
-    q = _ik(poses + [_on_edge(cell, a, 0.0) for a in angles], seed or GRIP_SEED)
+    approach = [_on_edge(cell, start_deg, off, front=front) for off, front in APPROACH]
+    return angles, approach + [_on_edge(cell, a, 0.0) for a in angles]
+
+
+def _leave_poses(cell: DoorCell, deg: float) -> list[np.ndarray]:
+    """Off the door's edge at ``deg``: ``LEAVE``."""
+    return [_on_edge(cell, deg, out, up, front) for out, up, front in LEAVE]
+
+
+def stops(n: int) -> list[int]:
+    """The swing's waypoints (of ``n``) where ``_swing`` asks ``latched``: where it can stop."""
+    return [min(i + CHUNK, n) - 1 for i in range(1, n, CHUNK)]
+
+
+def plan_open(ref: DoorCell, start_deg: float, end_deg: float = MAX_OPEN, cabinet=None,
+              seed=None) -> tuple[list[Stage], dict]:  # fmt: skip
+    """
+    From clear of the knob: onto the door's edge with the door at ``start_deg`` and the swing to
+    ``end_deg``, one waypoint per ``STEP`` (three stages); and, for every angle the swing can stop
+    at (it latched), the way off the door and home (``{angle: two stages}``). All solved before
+    the cup grips; the cabinet at ``cabinet`` (None: the CAD's ``ref``), pinned to the CAD's plan.
+    """
+    seed = seed or GRIP_SEED
+    angles = _open_poses(ref, start_deg, end_deg)[0]
+    q = _pinned(lambda c: _open_poses(c, start_deg, end_deg)[1], ref, cabinet, seed,
+                "the door's edge")  # fmt: skip
     s = start_deg
-    return [
+    stages = [
         Stage("to the door's edge", "joints", [q[0]], [s, s]),
         Stage("onto the edge", "path", [q[1], q[2]], [s, s, s], contact=True),
         Stage("swing it open", "path", q[2:], [s, *angles], contact=True),  # q[2]: the grip
     ]
+    leaves = {}
+    for i in stops(len(angles)):
+        a = angles[i]
+        lq = _pinned(lambda c, a=a: _leave_poses(c, a), ref, cabinet, q[2 + i],
+                     f"off the door at {a:.0f} deg")  # fmt: skip
+        fold = [[lq[-1][0], *FOLD, lq[-1][5]], [0.0, *FOLD, 0.0]]
+        leaves[a] = [
+            Stage("off the door", "path", lq, [a] * 3, contact=True),
+            Stage("fold in, home", "path", [*fold, HOME], [a] * 4),
+        ]
+    return stages, leaves
 
 
-def plan_leave(cell: DoorCell, deg: float, seed) -> list[Stage]:
-    """Off the door's edge at ``deg``, fold in, turn, home."""
-    q = _ik([_on_edge(cell, deg, LEAVE[0]), _on_edge(cell, deg, LEAVE[1], up=0.25)], seed)
-    fold = [[q[-1][0], *FOLD, q[-1][5]], [0.0, *FOLD, 0.0]]
-    return [
-        Stage("off the door", "path", q, [deg] * 3, contact=True),
-        Stage("fold in, home", "path", [*fold, HOME], [deg] * 4),
-    ]
+def cabinet_shift(cell: DoorCell, t: np.ndarray) -> dict:
+    """
+    How ``t`` (4x4, base frame) moves the cabinet from where ``cell`` has it, as
+    ``mujoco_cell.world.cabinet_offset`` makes one: turned about the vertical, then leaning its top
+    away from the robot (-y) and towards +x (deg), about the floor under its door's front centre;
+    that point moved (m).
+    """
+    foot = cell.door_point(DOOR_FOOT)
+    r = t[:3, :3]
+    moved = r @ foot + t[:3, 3] - foot
+    return {
+        "dx_m": float(moved[0]),
+        "dy_m": float(moved[1]),
+        "up_m": float(moved[2]),
+        "turn_deg": float(np.degrees(np.arctan2(-r[0, 1], r[1, 1]))),
+        "lean_away_deg": float(np.degrees(np.arcsin(np.clip(r[2, 1], -1, 1)))),
+        "lean_x_deg": float(np.degrees(np.arctan2(-r[2, 0], r[2, 2]))),
+    }
+
+
+def check_range(cell: DoorCell, t: np.ndarray) -> dict:
+    """``cabinet_shift``, if within ``CHECKED`` (where the plan was checked); else ``DoorError``."""
+    shift = cabinet_shift(cell, t)
+    out = [f"{k} {v:+.3g} not in {CHECKED[k]}" for k, v in shift.items()
+           if not CHECKED[k][0] - 1e-6 <= v <= CHECKED[k][1] + 1e-6]  # fmt: skip
+    if out:
+        raise DoorError(f"the cabinet is further from the CAD than the plan was checked for: "
+                        f"{', '.join(out)}")  # fmt: skip
+    return shift
 
 
 # ---------------------------------------------------------------- running
@@ -266,16 +410,19 @@ class Terminal:
         return True
 
 
-def open_door(hw, cell: DoorCell, *, perceive: bool = False, dry_run: bool = False, confirm=None,
-              scale: float = 1.0, latched=None, before_open=None) -> dict:  # fmt: skip
+def open_door(hw, cell: DoorCell, *, perceive: bool = False, cabinet=None, dry_run: bool = False,
+              confirm=None, scale: float = 1.0, latched=None,
+              before_open=None) -> dict:  # fmt: skip
     """
     Run it on ``hw`` (``HardwareClient``, or anything with its methods), from ``cell`` (the CAD's
-    poses). ``perceive``: correct them with the camera first (``team_solution.cabinet``), and
-    measure the door's angle with it. ``dry_run``: only that, no contact. ``confirm(step)`` is
-    called before each stage and may raise to stop. ``scale``: speed factor (new motions: 0.1,
-    then 0.5, then 1). ``latched(hw)``: asked while opening; True stops it. ``before_open()``:
-    called just before opening (the terminal: forget earlier Enters).
-    Returns ``{"pop_deg", "open_deg"}`` (``open_deg``: planned), with perception ``"cabinet"``.
+    poses: the checked plan). Where the cabinet really is, if not there: ``perceive`` (the
+    camera, on the robot; it also measures the door's angle) or ``cabinet`` (4x4, base frame,
+    real = ``cabinet`` @ CAD; tests). It must be within ``CHECKED``; the plan is then pinned to
+    the checked one. ``dry_run``: only find the cabinet, no contact. ``confirm(step)`` is called
+    before each stage and may raise to stop. ``scale``: speed factor (new motions: 0.1, then 0.5,
+    then 1). ``latched(hw)``: asked while opening; True stops it. ``before_open()``: called just
+    before opening (the terminal: forget earlier Enters).
+    Returns ``{"pop_deg", "open_deg"}`` (``open_deg``: planned), and the ``"cabinet"`` shift.
     """
     if not 0 < scale <= 1:
         raise DoorError(f"speed scale {scale} must be in (0, 1]")
@@ -283,24 +430,30 @@ def open_door(hw, cell: DoorCell, *, perceive: bool = False, dry_run: bool = Fal
     latched = latched or (lambda hw: False)
     fast, slow = SPEED * scale, SLOW * scale
     out: dict = {}
-    eyes = None
+    eyes, ref = None, cell
     confirm("home")
     _check(hw.move_joints(HOME, speed=fast), "home")
     if perceive:
         from team_solution import perceive as eyes
 
-        cell, out["cabinet"] = eyes.find_cabinet(hw, cell, fast, confirm)
+        cabinet = eyes.find_cabinet(hw, ref, fast, confirm)
+    if cabinet is not None:
+        cabinet = np.asarray(cabinet, float)
+        out["cabinet"] = check_range(ref, cabinet)  # stops if further than checked
+        log.info("cabinet from the CAD: %s", {k: round(v, 3) for k, v in out["cabinet"].items()})
+        cell = ref.moved(cabinet)
     if dry_run:
         confirm("home")
         _check(hw.move_joints(HOME, speed=fast), "home")
         return out
 
-    # 1. push the knob
-    for stage in plan_push(cell):
+    # 1. push the knob, if the door can then be opened: don't unlatch a door out of reach
+    plan_open(ref, POP_DEG, cabinet=cabinet)
+    for stage in plan_push(ref, cabinet=cabinet):
         confirm(stage.name)
         _run(hw, stage, fast if stage.kind == "joints" else slow)
 
-    # 2. how far the door popped
+    # 2. where the door is now, just before the grip
     truth = _truth(hw)
     if eyes is not None:
         pop = eyes.door_angle(hw, cell, fast, confirm)
@@ -313,9 +466,13 @@ def open_door(hw, cell: DoorCell, *, perceive: bool = False, dry_run: bool = Fal
     out["pop_deg"] = pop
     if truth is not None and truth["locked"]:
         raise DoorError("the latch didn't release (sim only: the truth)")
+    if not POP_RANGE[0] <= pop <= POP_RANGE[1]:
+        raise DoorError(f"the door is {pop:.1f} deg open: the plan was checked for "
+                        f"{POP_RANGE[0]:g}-{POP_RANGE[1]:g} deg")  # fmt: skip
 
-    # 3. grip the edge and swing it open until it latches
-    to_edge, onto, swing = plan_open(cell, pop)
+    # 3. grip the edge and swing it open until it latches: all of it, and every way off the
+    # door, solved (and pinned) before the cup touches
+    (to_edge, onto, swing), leaves = plan_open(ref, pop, cabinet=cabinet)
     confirm(f"grip the door's edge at {pop:.1f} deg")
     _run(hw, to_edge, fast)
     _run(hw, onto, slow)
@@ -331,7 +488,7 @@ def open_door(hw, cell: DoorCell, *, perceive: bool = False, dry_run: bool = Fal
 
     # 4. let go, home
     _check(hw.gripper("open"), "vacuum off")
-    for stage in plan_leave(cell, deg, hw.joints()):
+    for stage in leaves[deg]:
         confirm(stage.name)
         _run(hw, stage, slow if stage.contact else fast)
     truth = _truth(hw)

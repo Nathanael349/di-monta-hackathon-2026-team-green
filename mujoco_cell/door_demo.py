@@ -5,6 +5,10 @@ Watch the arm open the door in the MuJoCo cell: starts the cell's hardware serve
     python -m mujoco_cell.door_demo                  (make mujoco-door)
     python -m mujoco_cell.door_demo --headless --rate 3
     python -m mujoco_cell.door_demo --latch-deg 90   the door latches at 90 deg (or press Enter)
+    python -m mujoco_cell.door_demo --cabinet 0.05 -0.05 -3 2 -4
+                                    the cabinet moved, turned and leaning: the task is told where
+                                    (as perception would find it on the robot), and the plan is
+                                    pinned to the CAD's (world.cabinet_offset's arguments)
 
 The same in two terminals, the way it goes on the hardware PC:
 
@@ -32,9 +36,12 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--port", type=int, default=PORT)
     ap.add_argument("--latch-deg", type=float, default=MAX_OPEN,
                     help="the door latches at this true angle (or press Enter)")  # fmt: skip
+    ap.add_argument("--cabinet", nargs="+", type=float, metavar="DX DY YAW [LEAN_AWAY LEAN_X]",
+                    help="the cabinet away from the CAD: m, m, deg [, deg, deg]")  # fmt: skip
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
-    model, data = w.build()
+    cabinet = w.cabinet_offset(*args.cabinet) if args.cabinet else None
+    model, data = w.build(cabinet=cabinet)
     hw = MujocoHardware(model, data)
     hw.rate = args.rate
     server = serve(hw, args.port)
@@ -46,7 +53,7 @@ def main(argv: list[str] | None = None) -> None:
             term = Terminal() if sys.stdin.isatty() else None
             sim = sim_latched(args.latch_deg)
             open_door(HardwareClient(f"http://localhost:{args.port}"), DoorCell.load(),
-                      latched=lambda c: bool(term and term.latched(c)) or sim(c),
+                      cabinet=cabinet, latched=lambda c: bool(term and term.latched(c)) or sim(c),
                       before_open=term.drain if term else None)  # fmt: skip
         except (DoorError, HardwareError) as err:
             logging.error("stopped: %s", err)

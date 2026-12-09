@@ -105,14 +105,21 @@ def mujoco_camera_quat(r_cv: np.ndarray) -> np.ndarray:
     return quat(r_cv @ np.diag([1.0, -1.0, -1.0]))
 
 
-def cabinet_offset(dx: float = 0.0, dy: float = 0.0, yaw_deg: float = 0.0) -> np.ndarray:
-    """4x4: the cabinet moved ``dx``, ``dy`` (m) and turned ``yaw_deg`` about the vertical
-    through its door's front centre: where it stands differs from the CAD (perception tests)."""
+def cabinet_offset(dx: float = 0.0, dy: float = 0.0, yaw_deg: float = 0.0,
+                   lean_away_deg: float = 0.0, lean_x_deg: float = 0.0) -> np.ndarray:  # fmt: skip
+    """
+    4x4: the cabinet where it stands, if not where the CAD has it: moved ``dx``, ``dy`` (m),
+    turned ``yaw_deg`` about the vertical, and leaning: its top ``lean_away_deg`` away from the
+    robot (-y), ``lean_x_deg`` towards +x. It pivots on the floor under its door's front centre.
+    """
     r_m, p_m = asm_to_world(R_ASM_MACHINE, MACHINE_IN_ASM)
-    c = p_m + r_m @ np.array([0.0, 1075.0, DOOR_FRONT]) / 1000
-    a = np.radians(yaw_deg)
+    c = p_m + r_m @ np.array([0.0, 0.0, DOOR_FRONT]) / 1000  # on the floor
+    rx, ry, rz = np.radians([lean_away_deg, lean_x_deg, yaw_deg])
+    turn = np.array([[np.cos(rz), -np.sin(rz), 0], [np.sin(rz), np.cos(rz), 0], [0, 0, 1]])
+    away = np.array([[1, 0, 0], [0, np.cos(rx), -np.sin(rx)], [0, np.sin(rx), np.cos(rx)]])
+    side = np.array([[np.cos(ry), 0, np.sin(ry)], [0, 1, 0], [-np.sin(ry), 0, np.cos(ry)]])
     t = np.eye(4)
-    t[:3, :3] = [[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]]
+    t[:3, :3] = turn @ away @ side
     t[:3, 3] = c + [dx, dy, 0] - t[:3, :3] @ c
     return t
 

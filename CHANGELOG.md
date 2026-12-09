@@ -4,6 +4,16 @@ Newest first. One line per change that matters to a teammate or the jury.
 
 ## [Unreleased]
 
+- Door task copes with a cabinet away from the CAD: the plan is solved again with each waypoint
+  pinned to its twin in the checked plan (same arm shape), `make door-plan
+  DOOR_PLAN_ARGS=--range` checks it over moved, turned and leaning cabinets, and the task stops
+  before moving if the cabinet is outside that range (`CHECKED`) or the arm shape would change.
+  All 486 cabinet poses checked keep 1.7 cm or are refused before moving (27, out of reach).
+  The cup now stays level through the swing, and the knob push is pitched 15° (7 mm deep): both
+  keep the wrist off its singularity, where a 2° lean threw the cup 36 mm off the arc. The cup
+  comes onto and leaves the door's edge on a diagonal (straight out was out of reach at small
+  angles), and the door's opening is solved before the knob is pushed. `make mujoco-door
+  MUJOCO_ARGS="--cabinet ..."` shows the task with the cabinet moved.
 - Door task opens the door in one grip: the cup holds the door's free edge from the pop to the
   latch (or 100°). The plan's stages are checked against the cell and the arm itself
   (`make door-plan`, a test keeps 1.5 cm); this also replaced a fold-in pose that hit the arm.

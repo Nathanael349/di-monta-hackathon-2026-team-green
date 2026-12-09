@@ -49,6 +49,7 @@ The task that opens it is `team_solution/door.py`, a client of the hardware serv
 ```bash
 make mujoco-door                          # one window: the cell + the task, over HTTP
 make mujoco-door MUJOCO_ARGS="--latch-deg 90"   # the door latches at 90° (or press Enter)
+make mujoco-door MUJOCO_ARGS="--cabinet 0.05 -0.05 -3 2 -4"   # moved, turned, leaning
 make mujoco                               # or as on the hardware PC: terminal 1, the cell
 make door URL=http://localhost:8081       # terminal 2, the task
 make door-plan                            # how close each stage comes to the cell and itself
@@ -59,14 +60,15 @@ frame (`make door-cell` measures them; a test fails when the file and the model 
 the simulation that is all: no camera. How far the door popped is the simulation's truth.
 
 1. **Push the knob.** The cup meets the front edge of the knob's upper half, turned 50° away
-   from the door, and pushes 4.5 mm back: the knob turns about 24° (it releases at 15°, stops
-   at 30°). The ECBPi is 76 mm across and the knob sticks out 25 mm, so the turn keeps its body
-   2 cm off the door's edge. Then it backs off clear of the edge, which comes forward as the
-   door pops.
-2. **Grip the door's free edge and swing it open in one go.** The cup goes square onto the
-   edge, 24 cm below the knob, and the arm swings it along the arc about the hinge, a waypoint
-   per 2°, asking `latched` every 4°, until it latches or reaches 100°. Then it lets go, backs
-   off, folds in and goes home.
+   from the door and pitched 15° down, and pushes 7 mm back: the knob turns about 22° (it
+   releases at 15°, stops at 30°). The ECBPi is 76 mm across and the knob sticks out 25 mm, so
+   the turn keeps its body 1.8 cm off the door's edge. Then it backs off clear of the edge,
+   which comes forward as the door pops (about 8.5°).
+2. **Grip the door's free edge and swing it open in one go.** The cup comes in on a diagonal
+   (out of the edge and in front of the door) onto the edge, 24 cm below the knob, its axis
+   level, and the arm swings it along the arc about the hinge, a waypoint per 2°, asking
+   `latched` every 4°, until it latches or reaches 100°. Then it lets go, leaves on the same
+   diagonal and up, folds in and goes home.
 
 Why the edge: holding the front, no arm configuration follows the door to 100° (past about 85°
 the front faces away from the robot and the forearm, reaching round the door, hits it), and
@@ -77,8 +79,9 @@ lands on it even if the door isn't where the task thinks. In the cell, with the 
 ended about as far off 100° as the guess was off. The catch: the cup pulls the door sideways
 to its axis, so the vacuum holds it by friction, not straight on.
 
-**The plan is checked.** `plan_push`, `plan_open` and `plan_leave` return the stages
-(waypoints, the door's angle at each, whether the cup may touch); `open_door` runs them and
+**The plan is checked.** `plan_push` and `plan_open` return the stages (waypoints, the
+door's angle at each, whether the cup may touch; and the way off the door from every angle the
+swing can stop at); `open_door` runs them and
 `mujoco_cell/door_plan.py` checks the same ones. It follows every stage as the server moves it
 (joint interpolation, a check every 0.05 rad) and measures the distance from every part of the
 arm, the ECBPi, the cup and the D455 to the door, knob, cabinet, table and floor, and between
@@ -87,16 +90,42 @@ the stage says so. With the door popping 3-14° and latching at 90° or 100°:
 
 | stage | to the cell | to itself |
 |---|---|---|
-| to the knob | 9.3 cm | 3.3 cm |
-| push the knob, back off | 2.0 cm (ECBPi - door's edge) | 2.9 cm |
-| to the door's edge | 14.6 cm | 2.9 cm |
+| to the knob | 9.0 cm | 4.2 cm |
+| push the knob, back off | 1.8 cm (ECBPi - door's edge) | 4.2 cm |
+| to the door's edge | 10.4 cm | 4.2 cm |
 | onto the edge, swing, off | 2.5 cm (ECBPi - door) | 4.2 cm |
-| fold in, home | 14.7 cm | 4.2 cm |
+| fold in, home | 7.4 cm | 4.2 cm |
 
 A test keeps every stage 1.5 cm clear. The shapes are the parts' convex hulls, a little bigger
 than the parts. `python -m mujoco_cell.door_plan --search` reruns the search that chose the grip
 (edge heights, the cup's roll about its axis, arm configurations, each followed through the
 whole swing).
+
+**A cabinet away from the CAD.** On the robot, `--perceive` finds the cabinet by ICP; it
+won't stand exactly where the CAD has it. The plan is then solved again, each waypoint pinned
+to its twin in the checked plan: the cabinet is moved from the CAD's pose to the found one in 8
+steps, each waypoint solved from where it was the step before, so the arm keeps the same shape
+(elbow side, wrist) and only moves a little. A waypoint that would flip the elbow or move a
+joint more than 90° stops the task. `make door-plan DOOR_PLAN_ARGS=--range` checks that over
+every combination of the cabinet moved ±5 cm in x and y, turned ±3°, leaning ±4° away from
+the robot and ±4° sideways, with the door popping 3° and 14° (486 plans, about 5 minutes on 16
+cores). Every plan keeps 1.7 cm from the cell and 4.2 cm from itself; 27 can't be planned
+because the arm can't reach that far: all but one with the door popping only 3°, and all leaning
+away or 5 cm further (the knob and a nearly shut door's edge are at the UR20's full stretch).
+Those stop before the arm moves. `CHECKED` in `team_solution/door.py` is that range; a cabinet
+found outside it stops the task after homing, before any other motion. The door's opening is
+also solved before the knob is pushed, so it won't unlatch a door it can't open (at the usual
+10°; a 3° pop at a far cabinet is only found out after the push). See it in the simulation:
+`make mujoco-door MUJOCO_ARGS="--cabinet DX DY YAW LEAN_AWAY LEAN_X"` (the task is told where
+the cabinet is, as `--perceive` would find it), and its clearance with
+`python -m mujoco_cell.door_plan --cabinet ...`.
+
+Two things in the plan are there for the wrist's singularity (joint 5 at 0: the cup's axis
+level and square to the arm's plane, where joints 4 and 6 turn freely). The swing passes through
+it about 48° in; with the cup's axis kept level it goes straight through with the wrist still,
+while an axis tilted with the cabinet's lean made the wrist turn half over within a few degrees
+(the cup left the arc by 36 mm). The knob push sat on it, and a 4° lean spun joints 4 and 6 by
+1.9 rad: it is pitched 15° down. If the cell's layout changes, run `--range` again.
 
 `state()["door"]` is the simulation's truth. The task uses it in three places, marked *sim
 only*: how far the door popped, whether the cup gripped (the ECBPi's signal isn't read yet), and
@@ -158,4 +187,8 @@ hw.gripper("close")  # suction on (tool output 0); "open": off
   spot and some time to reach vacuum.
 - **The latch and the knob are guesses:** the knob's travel (30°), spring and the 15° that
   release it; the latch's spring (60 N m/rad up to 10°) and the hinge friction (4 N m).
-- Not modelled: the cabinet's 4° lean, cables, other teams' points.
+- **No floor latch:** `sim_latched` reads the door's angle. Upright, the hinge's friction holds
+  the door where it is let go; with the cabinet leaning away it swings back shut, and it pops
+  less (3.5° at a 2° lean).
+- Not modelled: cables, other teams' points. The cabinet stands where the CAD has it unless the
+  server is started with `--cabinet`.

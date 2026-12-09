@@ -50,8 +50,8 @@ def _far_view(cell: DoorCell, t_fc) -> list[float]:
     return _ik([_look_at(target + FAR_VIEW, target, t_fc)], KNOB_SEED)[0]
 
 
-def find_cabinet(hw, cell: DoorCell, speed: float, confirm) -> tuple[DoorCell, list]:
-    """The cell corrected to where the camera sees the cabinet, and the correction (4x4 list)."""
+def find_cabinet(hw, cell: DoorCell, speed: float, confirm) -> np.ndarray:
+    """Where the camera sees the cabinet: ``t`` (4x4, base frame), real = ``t`` @ ``cell``."""
     cad = cabinet.CabinetCad.load(CELL_FILE)
     _, t_fc = look(hw, frames=1)
     q_far = _far_view(cell, t_fc)
@@ -68,7 +68,7 @@ def find_cabinet(hw, cell: DoorCell, speed: float, confirm) -> tuple[DoorCell, l
     t2, rms, frac = cabinet.fit_cabinet(cloud, cad, cell, t, near=knob)
     moved = np.linalg.norm(cell.moved(t2).knob - knob) * 1000
     _log_fit(f"cabinet, at the knob (knob moved {moved:.1f} mm)", cell, t2, rms, frac)
-    return cell.moved(t2), t2.tolist()
+    return t2
 
 
 def door_angle(hw, cell: DoorCell, speed: float, confirm) -> float:

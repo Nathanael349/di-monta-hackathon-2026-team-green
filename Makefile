@@ -41,6 +41,7 @@ help:
 	@echo "make door URL=$(MUJOCO_URL)   the same task as a client, as on the robot (DOOR_ARGS=...)"
 	@echo "make door-cell      measure the door and knob in the CAD -> team_solution/door_cell.json"
 	@echo "make door-plan      how close each stage of the door task comes to the cell and itself"
+	@echo "                    (DOOR_PLAN_ARGS=--range: over moved and leaning cabinets, ~5 min)"
 
 $(BIN)/python:
 	python3 -m venv $(VENV)
