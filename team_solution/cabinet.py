@@ -16,7 +16,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from scipy.spatial import cKDTree
 
 from team_solution.geometry import fk_matrix, matrix_to_rotvec, posture_to_matrix, rotvec_to_matrix
 from team_solution.scene import CAD_DIR, read_stl
@@ -73,6 +72,14 @@ class CabinetCad:
     def door_in_base(self, cell, deg: float = 0.0):
         p, r = cell.door_frame(deg)
         return self.door @ r.T + p, self.door_n @ r.T
+
+
+def cKDTree(points):  # noqa: N802 (scipy's name)
+    """scipy's, imported when first needed: the camera helpers below run without scipy (the ROS
+    container, which plans the knob task, has none)."""
+    from scipy import spatial
+
+    return spatial.cKDTree(points)
 
 
 # ---------------------------------------------------------------- the camera

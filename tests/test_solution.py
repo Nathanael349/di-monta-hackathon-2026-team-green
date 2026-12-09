@@ -156,3 +156,50 @@ def test_the_3d_view_records_a_run(tmp_path):
     viz.scalar("fit/rms_mm", 1.0)
     viz.rr.disconnect()
     assert out.stat().st_size > 10_000
+
+
+def test_the_knob_detector_finds_the_white_disc_and_the_paddle_to_a_fraction_of_a_pixel():
+    """numpy only (the hardware PC, the ROS container): a grey plate, the black paddle turned
+    20 deg, the white disc at its lower end, seen at a slant (an ellipse)."""
+    from team_solution import knob
+
+    h, w = 400, 500
+    yy, xx = np.mgrid[0:h, 0:w].astype(float)
+    img = np.full((h, w), 45.0)  # the door
+    img[60:360, 160:340] = 150  # the plate
+    c = np.array([251.3, 270.6])
+    t = np.radians(20)
+    up = np.array([np.sin(t), -np.cos(t)])  # image: towards the paddle's far end
+    side = np.array([-up[1], up[0]])
+    rel = np.stack([xx - c[0], yy - c[1]], -1)
+    along, across = rel @ up, rel @ side
+    img[(along > -22) & (along < 150) & (np.abs(across) < 22)] = 12  # the paddle
+    img[(along / 19.0) ** 2 + (across / 17.0) ** 2 < 1] = 245  # the disc, slanted
+    color = np.repeat(img[..., None], 3, axis=2).astype(np.uint8)
+    disc = knob.find_disc(color, c + [9, -7], 18.0, 80)
+    assert disc is not None and np.hypot(disc["u"] - c[0], disc["v"] - c[1]) < 0.3
+    assert abs(disc["r"] - np.sqrt(19 * 17)) < 1.0
+    d = knob.find_paddle(color, disc, 170.0)
+    assert d is not None and d @ up > np.cos(np.radians(2))
+    assert knob.find_disc(color, [60.0, 60.0], 18.0, 40) is None  # nothing white there
+
+
+def test_the_knob_tasks_moveit_scene_has_the_2fg7_the_lock_and_no_rocker():
+    from team_solution import knob
+    from team_solution.door import CELL_FILE, DoorCell
+    from team_solution.scene import CellScene
+
+    scene = CellScene.load(CELL_FILE)
+    bare = knob.without_rocker(scene)
+    v, f = bare.door
+    assert len(f) < len(scene.door[1]) and (v[f][:, :, 0] <= knob.DOOR_EDGE).all()
+    tool = knob.tool_shapes(scene)
+    assert set(tool) == {"twofg_body", "finger_a", "finger_b", "d455"}
+    tips = tool["finger_a"].pos[2] + tool["finger_a"].size[2] / 2
+    assert abs(tips - (knob.TCP_Z + knob.PAD_TIP)) < 1e-9
+    cell = DoorCell.load()
+    shut, opened = knob.lock_shapes(cell)["lock"], knob.lock_shapes(cell, None, 90.0)["lock"]
+    n, _, _ = knob.door_plane(cell)
+    assert abs((shut.pos - knob.nominal_disc(cell)) @ n + knob.H_FACE / 2) < 1e-9
+    radius = [np.linalg.norm((b.pos - cell.hinge)[:2]) for b in (shut, opened)]
+    assert abs(radius[0] - radius[1]) < 1e-9  # round the hinge

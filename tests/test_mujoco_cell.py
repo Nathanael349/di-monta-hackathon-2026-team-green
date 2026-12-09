@@ -444,3 +444,154 @@ def test_the_calibration_fallback_is_the_cells():
     from team_solution.cabinet import CALIBRATED_T_FLANGE_CAM
 
     assert np.allclose(CALIBRATED_T_FLANGE_CAM, w.T_FLANGE_CAM)
+
+
+# ---------------------------------------------------------------- the knob task: T-handle, 2FG7
+
+KNOB_MOVED = (0.02, -0.015)  # m: the knob further out and lower than the task thinks
+
+
+def test_the_knob_task_knows_the_lock_and_the_2fg7_as_the_cell_has_them():
+    from team_solution import knob
+
+    assert np.allclose(knob.AXIS_DOOR, w.THANDLE_AXIS)
+    assert np.allclose((knob.PADDLE_W, knob.PADDLE_L, knob.PADDLE_D), w.THANDLE_PADDLE)
+    assert (knob.PLATE_T, knob.GAP, knob.LOW, knob.DISC_D) == (
+        w.THANDLE_PLATE[2], w.THANDLE_GAP, w.THANDLE_LOW, w.THANDLE_DISC)  # fmt: skip
+    assert np.allclose(knob.TWOFG_BODY, w.TWOFG_BODY)
+    assert np.allclose(knob.TWOFG_FINGER, w.TWOFG_FINGER)
+    assert (knob.TCP_Z, knob.TWOFG_OPEN) == (w.TWOFG_TCP, w.TWOFG_OPEN)
+    model, data = w.build(lock="thandle", gripper="2fg7")
+    cell = knob.DoorCell.load()
+    n, _, _ = knob.door_plane(cell)
+    face = data.geom("knob_disc").xpos + 0.0005 * n  # the disc's front
+    assert np.linalg.norm(face - knob.nominal_disc(cell)) < 1e-4
+    assert np.linalg.norm(data.body("knob").xpos - cell.door_point(knob.AXIS_DOOR)) < 1e-4
+
+
+def _knob_frame(model, data, joints) -> dict:
+    """``hw.rgbd()``'s colour frame from ``joints``, without the server."""
+    from team_solution.geometry import fk
+
+    data.qpos[w.arm_qpos_index(model)] = joints
+    mujoco.mj_forward(model, data)
+    with mujoco.Renderer(model, w.INTRINSICS["height"], w.INTRINSICS["width"]) as r:
+        r.update_scene(data, "d455")
+        color = r.render().copy()
+    return {"color": color, "intrinsics": w.INTRINSICS, "extrinsics": w.hand_eye().tolist(),
+            "flange_posture": fk(joints)}  # fmt: skip
+
+
+@pytest.mark.parametrize("shift", [(0.0, 0.0), KNOB_MOVED], ids=["as-thought", "moved"])
+def test_the_camera_finds_the_knobs_white_disc_on_the_doors_plane(shift):
+    """One image and the door's plane: the disc's centre to a fraction of a mm, from 45 and 22 cm,
+    the knob where the task thinks it is or 2.5 cm off; the paddle upright."""
+    from team_solution import knob
+    from team_solution.door import _solve
+
+    model, data = w.build(lock="thandle", gripper="2fg7", knob_shift=shift)
+    truth = data.geom("knob_disc").xpos.copy()
+    cell = knob.DoorCell.load()
+    n, _, up = knob.door_plane(cell)
+    truth += 0.0005 * n
+    guess = knob.nominal_disc(cell)
+    for dist in (knob.FAR, knob.NEAR):
+        q = _solve(knob.look_pose(guess, n, up, dist, w.hand_eye()), knob.GRIP_SEED, "look")
+        got = knob.look(_knob_frame(model, data, q), cell, guess)
+        assert np.linalg.norm(got.disc - truth) < 0.5e-3, (dist, got.disc - truth)
+        assert got.along @ up > np.cos(np.radians(1))
+        assert abs(got.distance - dist) < 0.03
+        guess = got.disc
+
+
+def test_the_2fg7_grips_the_paddle_only_when_it_is_between_its_fingers():
+    """The fingers stop on the paddle's ends (55 mm) and hold the knob, which then turns with
+    them; 12 mm along the paddle off its middle, they close on nothing (33 mm)."""
+    from team_solution import knob
+
+    model, data = w.build(lock="thandle", gripper="2fg7")
+    hw = MujocoHardware(model, data)
+    hw.rate = 6.0
+    stop = threading.Event()
+    loop = threading.Thread(target=hw.loop, kwargs={"until": stop}, daemon=True)
+    loop.start()
+    hw.running.wait(5)
+    try:
+        c = knob.DoorCell.load()
+        n, _, up = knob.door_plane(c)
+        off = knob.plan(c, knob.nominal_disc(c) + 0.012 * up, up)
+        hw.move_joints(off.pre, speed=1.0)
+        hw.move_path(off.approach, speed=0.5)
+        g = hw.gripper("close")
+        assert g["width_mm"] == 33 and not g["grip_detected"] and not hw.door()["held"]
+        hw.gripper("open")
+        hw.move_path(off.approach[::-1][1:] + [off.pre], speed=0.5)
+        p = knob.plan(c, knob.nominal_disc(c), up)
+        hw.move_path(p.approach, speed=0.5)  # pre -> the grip, from beside it: 12 mm across
+        g = hw.gripper("close", force_n=knob.GRIP_FORCE)
+        assert g["width_mm"] == 55 and g["grip_detected"] and hw.door()["held"]
+        hw.move_path(p.turn, speed=0.3)
+        time.sleep(0.3)
+        door = hw.door()
+        assert abs(door["knob_deg"] - 90) < 1 and not door["locked"]
+        hw.gripper("open")
+        time.sleep(0.5)
+        assert not hw.door()["held"] and hw.door()["knob_deg"] < 85  # its spring turns it back
+    finally:
+        stop.set()
+        loop.join(5)
+
+
+def test_the_knob_plan_keeps_clear_of_the_cell_and_of_itself():
+    from mujoco_cell import knob_plan
+
+    for name, best in knob_plan.check():
+        dist, who = min(best.values())
+        assert dist >= knob_plan.CLEAR, f"{name}: {dist * 100:.1f} cm, {who}"
+
+
+@pytest.mark.parametrize(
+    "shift, planner", [(KNOB_MOVED, False), ((0.0, 0.0), True)], ids=["knob-moved", "planner"]
+)
+def test_knob_task_sees_grips_turns_and_pulls_the_door_open_holding_the_knob(shift, planner):
+    """Over HTTP, as on the robot: the fingers close once, on the paddle, and let go only with
+    the door fully open; the knob found where it is, not where the task thought."""
+    from team_solution import knob
+
+    model, data = w.build(lock="thandle", gripper="2fg7", knob_shift=shift)
+    truth = data.geom("knob_disc").xpos.copy()
+    hw = MujocoHardware(model, data)
+    hw.rate = 6.0
+    stop = threading.Event()
+    loop = threading.Thread(target=hw.loop, kwargs={"until": stop}, daemon=True)
+    loop.start()
+    hw.running.wait(5)
+    server = serve(hw, port=0)
+    grips = []  # (action, the door's true angle, held)
+    try:
+        client = HardwareClient(f"http://127.0.0.1:{server.server_address[1]}", timeout=60)
+        gripper = client.gripper
+
+        def grip(action, **k):
+            grips.append((action, hw.door()["deg"], hw.door()["held"]))
+            return gripper(action, **k)
+
+        client.gripper = grip
+        plans = _Planner() if planner else None
+        out = knob.open_by_knob(client, knob.DoorCell.load(), planner=plans)
+    finally:
+        server.shutdown()
+        stop.set()
+        loop.join(5)
+    assert [g[0] for g in grips] == ["open", "close", "open"]
+    assert grips[2][2] and grips[2][1] > knob.MAX_OPEN - 0.5  # held to the end, let go there
+    assert out["grip_mm"] == 55 and out["open_deg"] == knob.MAX_OPEN
+    assert np.linalg.norm(np.subtract(out["near"], truth)) < 1e-3
+    door = hw.door()
+    assert not door["held"]
+    if not planner:  # the checked way home leaves it open; the stand-in's straight line home
+        assert abs(door["deg"] - knob.MAX_OPEN) < 1  # sweeps through the door (MoveIt doesn't)
+    assert np.allclose(hw.joints(), knob.HOME, atol=1e-6)
+    if planner:  # the free moves: the two looks, in front of the knob, home (not the first: there)
+        assert plans.placed == [None]
+        assert [round(d) for _, d in plans.plans] == [0, 0, 0, round(knob.MAX_OPEN)]

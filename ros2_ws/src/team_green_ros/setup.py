@@ -21,6 +21,7 @@ setup(
         "console_scripts": [
             f"hw_bridge = {PKG}.hw_bridge:main",
             f"door_task = {PKG}.door_task:main",
+            f"knob_task = {PKG}.knob_task:main",
         ]
     },
 )

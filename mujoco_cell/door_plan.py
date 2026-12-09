@@ -31,23 +31,26 @@ from team_solution import door as task
 STEP_RAD = 0.05  # joint motion between checks
 CLEAR = 0.015  # m: the plan keeps at least this from everything (tests)
 TOOL = ("cup",)  # may touch the door or knob where a stage says so
-RIGID = {"wrist_3_link", "flange_plate", "ecbpi", "cup", "d455_body"}  # move as one
+RIGID = {"wrist_3_link", "flange_plate", "ecbpi", "cup", "d455_body",  # move as one
+         "twofg_body", "finger_a", "finger_b"}  # fmt: skip
+CELL = ("door_panel", "knob", "knob_plate", "knob_stem", "machine", "table", "floor", "base_plate")
 
 
 class Clearance:
     """Distances between the arm (with its tool and camera) and the cell, and the arm itself."""
 
-    def __init__(self, model=None) -> None:
+    def __init__(self, model=None, touch=TOOL, door=("door_panel", "knob")) -> None:
+        """``touch`` may touch ``door`` (geom names) in a stage that says so (``contact``)."""
         self.m = model if model is not None else w.build()[0]
         self.d = mujoco.MjData(self.m)
         m = self.m
         self.arm = w.arm_qpos_index(m)
         self.door = m.joint("door").qposadr[0]
+        self.knob = m.joint("knob").qposadr[0]
         tool = ("tool0", "d455")
         arm = [g for g in range(m.ngeom) if m.geom_contype[g]
                and (m.geom_group[g] == 3 or m.body(m.geom_bodyid[g]).name in tool)]  # fmt: skip
-        cell = [m.geom(n).id for n in ("door_panel", "knob", "machine", "table", "floor",
-                                       "base_plate")]  # fmt: skip
+        cell = [m.geom(n).id for n in CELL if w.has(m, "geom", n)]
         self.d.qpos[self.arm] = task.HOME
         mujoco.mj_kinematics(m, self.d)
         fromto = np.zeros(6)
@@ -59,17 +62,17 @@ class Clearance:
                if not (self.name(a) in base and self.name(c) in ("table", "base_plate"))
                and self.name(a) != "base_link_inertia"]  # fmt: skip
         self.pairs, self.env = env + own, set(env)
-        door = ("door_panel", "knob")
         self.touch = [(a, c) for a, c in env
-                      if self.name(a) in TOOL and self.name(c) in door]  # fmt: skip
+                      if self.name(a) in touch and self.name(c) in door]  # fmt: skip
 
     def name(self, g: int) -> str:
         return self.m.geom(g).name or self.m.body(self.m.geom_bodyid[g]).name
 
-    def at(self, joints, door_deg: float, contact: bool = False) -> dict:
+    def at(self, joints, door_deg: float, contact: bool = False, knob_deg: float = 0.0) -> dict:
         """The smallest distance (m, < 0: overlapping) and between what: ``"cell"`` (the arm to
         the door, knob, cabinet, table, floor) and ``"arm"`` (the arm to itself)."""
         self.d.qpos[self.arm], self.d.qpos[self.door] = joints, np.radians(door_deg)
+        self.d.qpos[self.knob] = np.radians(knob_deg)
         mujoco.mj_kinematics(self.m, self.d)
         best, fromto = {"cell": (1.0, ""), "arm": (1.0, "")}, np.zeros(6)
         for a, b in self.pairs:

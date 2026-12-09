@@ -78,6 +78,30 @@ T_FLANGE_CAM = np.array(  # CALIB: hand-eye, OpenCV camera frame (x right, y dow
 CAMERA_BOX = (0.124, 0.029, 0.026)  # SHEET: width, height, depth (x, y, z of the camera frame)
 DEPTH_RANGE = (0.4, 6.0)  # SHEET: the D455 reads no depth outside this (m)
 
+# --- the T-handle lock (``build(lock="thandle")``): the cabinet's lock as on the robot, not the
+# CAD's rocker. A black paddle that turns about a key cylinder at its lower end, the axis square
+# to the door; the cylinder's face is a white disc. Door frame (m): x towards the free edge, y up,
+# z out of the front. Sizes: our lock (paddle 16 x 55 mm, cylinder 14.5 mm); place and depths GUESS
+THANDLE_AXIS = np.array([0.540, 1.220, 0.1132])  # the axis meets the door's front (CAD, by ray)
+THANDLE_PLATE = (0.050, 0.110, 0.003)  # the lock's plate on the door: width, height, thickness
+THANDLE_GAP = 0.008  # between the plate and the paddle's back: the stem
+THANDLE_PADDLE = (0.016, 0.055, 0.012)  # width, length, thickness
+THANDLE_LOW = 0.008  # the axis is this far above the paddle's lower end
+THANDLE_DISC = 0.0145  # the cylinder's face: a white disc this wide, on the paddle's front
+THANDLE_RANGE = np.radians([-2.0, 95.0])  # GUESS: + = anticlockwise seen from the front
+THANDLE_UNLOCK = np.radians(60.0)  # GUESS: turned this far, the latch releases
+THANDLE_SPRING = 0.3  # GUESS: N m/rad back to rest
+THANDLE_ARMATURE = 0.01  # GUESS: kg m^2, the latch's works; it also stiffens the fingers' hold
+
+# --- end effector, ``build(gripper="2fg7")``: OnRobot 2FG7, fingers mounted outwards (as on the
+# cell): an external grip of 33-71 mm (team_solution.sim_hw). SHEET: 144 x 90 x 71 mm, 1.1 kg;
+# how that splits into body and fingers is a GUESS. Tool0 frame: the fingers close along x
+TWOFG_BODY = (0.090, 0.071, 0.105)  # x, y, z from the flange
+TWOFG_FINGER = (0.008, 0.018, 0.039)  # each: thickness (x), width (y), length (z)
+TWOFG_MASS = 1.1
+TWOFG_TCP = 0.138  # flange -> the middle of the finger pads, 6 mm short of the tips
+TWOFG_OPEN = 0.071  # m between the fingers, open
+
 GREY, STEEL = [0.55, 0.55, 0.55, 1], [0.7, 0.72, 0.75, 1]
 DARK, WALL = [0.15, 0.16, 0.19, 1], [0.35, 0.36, 0.4, 1]
 
@@ -125,12 +149,18 @@ def cabinet_offset(dx: float = 0.0, dy: float = 0.0, yaw_deg: float = 0.0,
 
 
 def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers=(),
-          cabinet: np.ndarray | None = None):  # fmt: skip
+          cabinet: np.ndarray | None = None, lock: str = "rocker", gripper: str = "ecbpi",
+          knob_shift=(0.0, 0.0)):  # fmt: skip
     """
     Compiled ``(model, data)`` with the arm at home and the door at ``door_deg``.
     ``markers``: world points to show as small red spheres (checks, debugging).
     ``cabinet``: 4x4 that moves the cabinet from where the CAD has it (``cabinet_offset``).
+    ``lock``: "rocker" (the CAD's knob on the door's edge) or "thandle" (a T-handle on its
+    front, ``THANDLE_*``), moved ``knob_shift`` (m: towards the free edge, up) from where
+    ``THANDLE_AXIS`` has it. ``gripper``: "ecbpi" (suction) or "2fg7" (``TWOFG_*``).
     """
+    if lock not in ("rocker", "thandle") or gripper not in ("ecbpi", "2fg7"):
+        raise ValueError(f"lock {lock!r}, gripper {gripper!r}")
     if not ARM_XML.exists():
         raise FileNotFoundError(f"no {ARM_XML.relative_to(ROOT)}: run `make mujoco-model`")
     spec = mujoco.MjSpec.from_file(str(ARM_XML))
@@ -176,10 +206,14 @@ def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers
     panel, plate = _door_and_knob()
     cad(door, "door_panel", "", np.eye(3), -HINGE / 1000, DARK, mesh=panel, mass=DOOR_MASS)
     spec.add_exclude(bodyname1="world", bodyname2="door")  # it rests shut against the cabinet
-    knob = door.add_body(name="knob", pos=(KNOB_PIVOT - HINGE) / 1000)
-    knob.add_joint(name="knob", type=mujoco.mjtJoint.mjJNT_HINGE, axis=[-1, 0, 0], range=KNOB_RANGE,
-                   limited=True, stiffness=KNOB_SPRING, damping=0.02, armature=1e-4)  # fmt: skip
-    cad(knob, "knob", "", np.eye(3), np.zeros(3), STEEL, mesh=plate, mass=0.05)
+    if lock == "rocker":
+        knob = door.add_body(name="knob", pos=(KNOB_PIVOT - HINGE) / 1000)
+        knob.add_joint(name="knob", type=mujoco.mjtJoint.mjJNT_HINGE, axis=[-1, 0, 0],
+                       range=KNOB_RANGE, limited=True, stiffness=KNOB_SPRING, damping=0.02,
+                       armature=1e-4)  # fmt: skip
+        cad(knob, "knob", "", np.eye(3), np.zeros(3), STEEL, mesh=plate, mass=0.05)
+    else:
+        _thandle(door, np.asarray(knob_shift, float))
     spec.add_exclude(bodyname1="world", bodyname2="knob")
     eq = mujoco.mjtEq
     spec.add_equality(name="door_lock", type=eq.mjEQ_JOINT, name1="door",
@@ -188,15 +222,22 @@ def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers
                       objtype=mujoco.mjtObj.mjOBJ_BODY, active=False)  # fmt: skip
 
     tool0 = spec.body("tool0")
-    # Schmalz ECBPi with its suction cup, along the flange's z axis
-    z = FLANGE_PLATE + ECBPI_L / 2
-    tool0.add_geom(name="flange_plate", type=cyl, size=[0.035, FLANGE_PLATE / 2, 0],
-                   pos=[0, 0, FLANGE_PLATE / 2], rgba=STEEL, mass=0.1)  # fmt: skip
-    tool0.add_geom(name="ecbpi", type=cyl, size=[ECBPI_D / 2, ECBPI_L / 2, 0], pos=[0, 0, z],
-                   rgba=[0.2, 0.45, 0.75, 1], mass=ECBPI_MASS)  # fmt: skip
-    tool0.add_geom(name="cup", type=cyl, size=[CUP_D / 2, CUP_L / 2, 0],
-                   pos=[0, 0, TCP_Z - CUP_L / 2], rgba=[0.1, 0.1, 0.1, 1], mass=0.02)  # fmt: skip
-    tool0.add_site(name="tcp", pos=[0, 0, TCP_Z], size=[0.004, 0, 0], rgba=[1, 0, 0, 1])
+    if gripper == "ecbpi":  # Schmalz ECBPi with its suction cup, along the flange's z axis
+        z = FLANGE_PLATE + ECBPI_L / 2
+        tool0.add_geom(name="flange_plate", type=cyl, size=[0.035, FLANGE_PLATE / 2, 0],
+                       pos=[0, 0, FLANGE_PLATE / 2], rgba=STEEL, mass=0.1)  # fmt: skip
+        tool0.add_geom(name="ecbpi", type=cyl, size=[ECBPI_D / 2, ECBPI_L / 2, 0], pos=[0, 0, z],
+                       rgba=[0.2, 0.45, 0.75, 1], mass=ECBPI_MASS)  # fmt: skip
+        tool0.add_geom(name="cup", type=cyl, size=[CUP_D / 2, CUP_L / 2, 0],
+                       pos=[0, 0, TCP_Z - CUP_L / 2], rgba=[0.1, 0.1, 0.1, 1],
+                       mass=0.02)  # fmt: skip
+        tool0.add_site(name="tcp", pos=[0, 0, TCP_Z], size=[0.004, 0, 0], rgba=[1, 0, 0, 1])
+    else:
+        _twofg(tool0)
+        # the fingers hold the knob: welded to it while they grip (server: MujocoHardware)
+        spec.add_equality(name="grip", type=eq.mjEQ_WELD, name1="tool0", name2="knob",
+                          objtype=mujoco.mjtObj.mjOBJ_BODY, active=False,
+                          solref=[0.005, 1.0])  # fmt: skip
 
     # D455: placed by the hand-eye calibration, with the colour stream's intrinsics
     t = hand_eye() if t_flange_cam is None else np.asarray(t_flange_cam, float)
@@ -224,6 +265,64 @@ def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers
     data.qpos[model.joint("door").qposadr[0]] = np.radians(door_deg)
     mujoco.mj_forward(model, data)
     return model, data
+
+
+def _thandle(door, shift: np.ndarray) -> None:
+    """The T-handle on the door's front (``THANDLE_*``): the plate on the door, the paddle and
+    its white disc on the body "knob", which turns about the joint "knob" (door frame z)."""
+    box, cyl = mujoco.mjtGeom.mjGEOM_BOX, mujoco.mjtGeom.mjGEOM_CYLINDER
+    axis = THANDLE_AXIS + [shift[0], shift[1], 0.0]
+    pw, pl, pd = THANDLE_PADDLE
+    up = pl / 2 - THANDLE_LOW  # the paddle's centre above the axis
+    plate_w, plate_h, plate_t = THANDLE_PLATE
+    door.add_geom(name="knob_plate", type=box, size=[plate_w / 2, plate_h / 2, plate_t / 2],
+                  pos=axis + [0, up, plate_t / 2], rgba=[0.45, 0.46, 0.48, 1])  # fmt: skip
+    knob = door.add_body(name="knob", pos=axis)
+    knob.add_joint(name="knob", type=mujoco.mjtJoint.mjJNT_HINGE, axis=[0, 0, 1],
+                   range=THANDLE_RANGE, limited=True, stiffness=THANDLE_SPRING, damping=0.05,
+                   armature=THANDLE_ARMATURE)  # fmt: skip
+    back = plate_t + THANDLE_GAP
+    knob.add_geom(name="knob_stem", type=cyl, size=[0.006, back / 2, 0], pos=[0, 0, back / 2],
+                  rgba=[0.05, 0.05, 0.05, 1], mass=0.01)  # fmt: skip
+    knob.add_geom(name="knob", type=box, size=[pw / 2, pl / 2, pd / 2],
+                  pos=[0, up, back + pd / 2], rgba=[0.03, 0.03, 0.03, 1], mass=0.05)  # fmt: skip
+    knob.add_geom(name="knob_disc", type=cyl, size=[THANDLE_DISC / 2, 0.0005, 0],
+                  pos=[0, 0, back + pd + 0.0005], rgba=[0.97, 0.97, 0.97, 1],
+                  contype=0, conaffinity=0)  # fmt: skip
+
+
+def _twofg(tool0) -> None:
+    """The 2FG7 on the flange (``TWOFG_*``): its body and two fingers, which ``set_fingers``
+    moves; the site "tcp" between the finger pads."""
+    box = mujoco.mjtGeom.mjGEOM_BOX
+    bx, by, bz = TWOFG_BODY
+    tool0.add_geom(name="twofg_body", type=box, size=[bx / 2, by / 2, bz / 2], pos=[0, 0, bz / 2],
+                   rgba=[0.25, 0.27, 0.3, 1], mass=TWOFG_MASS)  # fmt: skip
+    fx, fy, fz = TWOFG_FINGER
+    for name, side in (("finger_a", 1), ("finger_b", -1)):
+        tool0.add_geom(name=name, type=box, size=[fx / 2, fy / 2, fz / 2],
+                       pos=[side * (TWOFG_OPEN + fx) / 2, 0, bz + fz / 2],
+                       rgba=[0.8, 0.8, 0.82, 1], mass=0.0)  # fmt: skip
+    tool0.add_site(name="tcp", pos=[0, 0, TWOFG_TCP], size=[0.004, 0, 0], rgba=[1, 0, 0, 1])
+
+
+def set_fingers(model, width_m: float) -> None:
+    """The 2FG7's fingers ``width_m`` apart (between their inner faces); no-op without them."""
+    try:
+        a, b = model.geom("finger_a").id, model.geom("finger_b").id
+    except KeyError:
+        return
+    half = (width_m + TWOFG_FINGER[0]) / 2
+    model.geom_pos[a, 0], model.geom_pos[b, 0] = half, -half
+
+
+def has(model, kind: str, name: str) -> bool:
+    """Whether ``model`` has the named ``kind`` ("geom", "body", "equality", ...)."""
+    try:
+        getattr(model, kind)(name)
+    except KeyError:
+        return False
+    return True
 
 
 def _door_and_knob():
@@ -254,6 +353,7 @@ class Latch:
         self.eq = model.equality("door_lock").id
         self.door = int(model.joint("door").qposadr[0])
         self.knob = int(model.joint("knob").qposadr[0])
+        self.unlock = THANDLE_UNLOCK if has(model, "geom", "knob_disc") else KNOB_UNLOCK
         self.opened = False
 
     def locked(self, data) -> bool:
@@ -261,7 +361,7 @@ class Latch:
 
     def step(self, data) -> None:
         if data.eq_active[self.eq]:
-            if data.qpos[self.knob] > KNOB_UNLOCK:
+            if data.qpos[self.knob] > self.unlock:
                 data.eq_active[self.eq], self.opened = 0, False
         elif data.qpos[self.door] > np.radians(3):
             self.opened = True

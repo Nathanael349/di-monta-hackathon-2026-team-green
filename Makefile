@@ -6,9 +6,11 @@ URL  ?= http://localhost:8080
 .PHONY: ros-setup ros-image ros-build ros-shell ros-up ros-down ros-test ros-sim ros-run ros-clean
 .PHONY: install-sim mujoco-model mujoco mujoco-headless mujoco-door ros-mujoco door door-cell door-plan
 .PHONY: door-moveit locate install-viz sweep collect collect-moving
+.PHONY: mujoco-knob mujoco-knob-cell knob knob-moveit knob-plan
 
 # make door: DOOR_ARGS="--confirm --scale 0.1" (ask before each stage, 10 % speed)
 DOOR_ARGS ?=
+KNOB_ARGS ?=
 LOCATE_ARGS ?=
 SWEEP_ARGS ?=
 # own PC: SIM_ARGS="--replay data/cell_recordings --points data/points.yaml"
@@ -49,6 +51,12 @@ help:
 	@echo "make sweep URL=...   the same, then the cabinet from all frames"
 	@echo "                    add --viz web to LOCATE_ARGS / DOOR_ARGS: a live 3D view on :9090"
 	@echo "                    (make install-viz first)"
+	@echo "make mujoco-knob    watch the 2FG7 see the knob's white disc, grip, turn it and pull the door"
+	@echo "                    open (MUJOCO_ARGS=\"--knob 0.02 -0.015\": the knob moved, found by the camera)"
+	@echo "make mujoco-knob-cell  that cell alone, a server on $(MUJOCO_URL), for:"
+	@echo "make knob URL=...   the knob task as a client (KNOB_ARGS=\"--confirm --scale 0.1\")"
+	@echo "make knob-moveit URL=...  the same, free moves planned by MoveIt (make ros-mujoco first)"
+	@echo "make knob-plan      how close each move of the knob task comes to the cell and itself"
 	@echo "make door-cell      measure the door and knob in the CAD -> team_solution/door_cell.json"
 	@echo "make door-plan      how close each stage of the door task comes to the cell and itself"
 	@echo "                    (DOOR_PLAN_ARGS=--range: over moved and leaning cabinets, ~5 min)"
@@ -198,6 +206,22 @@ door-cell: data/ur20_mujoco/ur20.xml
 
 door-plan: data/ur20_mujoco/ur20.xml
 	PYTHONPATH= $(BIN)/python -m mujoco_cell.door_plan $(DOOR_PLAN_ARGS)
+
+mujoco-knob: data/ur20_mujoco/ur20.xml
+	PYTHONPATH= $(BIN)/python -m mujoco_cell.knob_demo $(MUJOCO_ARGS)
+
+mujoco-knob-cell: data/ur20_mujoco/ur20.xml
+	PYTHONPATH= $(BIN)/python -m mujoco_cell --port $(MUJOCO_PORT) --knob $(MUJOCO_ARGS)
+
+knob-plan: data/ur20_mujoco/ur20.xml
+	PYTHONPATH= $(BIN)/python -m mujoco_cell.knob_plan $(KNOB_PLAN_ARGS)
+
+# the knob task, against any hardware server: the cell (make mujoco-knob-cell) or the robot (YOUR SLOT)
+knob:
+	$(BIN)/python -m team_solution.knob --url $(URL) $(KNOB_ARGS)
+
+knob-moveit: ros-build
+	$(ROS_RUN) ros2 run team_green_ros knob_task --url $(URL) $(KNOB_ARGS)
 
 data/ur20_mujoco/ur20.xml:
 	$(MAKE) mujoco-model

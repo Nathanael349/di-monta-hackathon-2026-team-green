@@ -42,15 +42,20 @@ class MujocoHardware(SimHardware):
     """SimHardware whose motions play out in a MuJoCo world (``loop`` must be running)."""
 
     def __init__(self, model, data, t_flange_cam=None, points=None, depth_noise=0.0) -> None:
+        self.twofg = w.has(model, "geom", "finger_a")  # else the ECBPi
+        gripper = {
+            "enabled": True,
+            "type": "digital_output",  # the ECBPi's vacuum, switched by a tool output
+            "output": "tool",
+            "pin": 0,
+            "close_value": True,
+            "settle_s": 0.3,
+        }
+        if self.twofg:  # as on the cell (SimHardware's)
+            gripper = {**gripper, "type": "twofg", "force_default": 40, "force_max": 80,
+                       "speed_default": 50, "settle_s": 0.5}  # fmt: skip
         config = {
-            "gripper": {
-                "enabled": True,
-                "type": "digital_output",  # the ECBPi's vacuum, switched by a tool output
-                "output": "tool",
-                "pin": 0,
-                "close_value": True,
-                "settle_s": 0.3,
-            },
+            "gripper": gripper,
             "camera": {
                 "mount": "wrist",
                 "width": w.INTRINSICS["width"],
@@ -125,18 +130,66 @@ class MujocoHardware(SimHardware):
                 "knob_deg": round(float(np.degrees(d.qpos[self.latch.knob])), 2),
                 "locked": self.latch.locked(d),
                 "gripped": bool(d.eq_active[m.equality("suction").id]),
+                "held": bool(self.twofg and d.eq_active[m.equality("grip").id]),
             }
 
     def gripper(self, *a, **k) -> dict:
-        r = super().gripper(*a, **k)
-        self.vacuum = self.gripper_state()["closed"]
+        if not self.twofg:
+            r = super().gripper(*a, **k)
+            self.vacuum = self.gripper_state()["closed"]
+            with self.lock:
+                w.suction(self.model, self.data, self.vacuum)
+            return r
         with self.lock:
-            w.suction(self.model, self.data, self.vacuum)
+            self.part_width_mm = self._between_fingers()
+        r = super().gripper(*a, **k)
+        with self.lock:
+            w.set_fingers(self.model, self.gripper_width_mm / 1000)
+            self._weld(self.gripper_holding)
         return r
+
+    def _between_fingers(self) -> float | None:
+        """The knob's paddle, if it is between the fingers so that they'd close on its ends: the
+        width they'd stop at (mm); else None (they close on nothing)."""
+        m, d = self.model, self.data
+        if not w.has(m, "geom", "knob_disc"):
+            return None
+        mujoco.mj_kinematics(m, d)
+        tcp = d.site("tcp")
+        r_t = tcp.xmat.reshape(3, 3)
+        paddle = d.geom("knob")
+        rel = r_t.T @ (paddle.xpos - tcp.xpos)
+        along = abs(float(r_t[:, 0] @ paddle.xmat.reshape(3, 3)[:, 1]))  # paddle's length vs x
+        pw, pl, pd = w.THANDLE_PADDLE
+        width = pl * along + pw * np.sqrt(max(0.0, 1 - along**2))
+        pad = w.TWOFG_FINGER[2] - (0.144 - w.TWOFG_TCP)  # the pads' reach behind the TCP: tips
+        ok = (along > np.cos(np.radians(15))
+              and abs(rel[0]) < (w.TWOFG_OPEN - width) / 2  # each end inside a finger
+              and abs(rel[1]) < (pw + w.TWOFG_FINGER[1]) / 2 - 0.004  # 4 mm of pad on it
+              and rel[2] - pd / 2 < 0.144 - w.TWOFG_TCP - 0.003  # the tips 3 mm past its front
+              and rel[2] + pd / 2 > -pad)  # fmt: skip
+        return width * 1000 if ok else None
+
+    def _weld(self, on: bool) -> None:
+        """The knob held by the fingers (welded to tool0 where it is), or let go."""
+        m, d = self.model, self.data
+        e = m.equality("grip").id
+        if on and not d.eq_active[e]:
+            mujoco.mj_kinematics(m, d)
+            t, k = d.body("tool0"), d.body("knob")
+            r1 = t.xmat.reshape(3, 3)
+            m.eq_data[e, :3] = 0.0
+            m.eq_data[e, 3:6] = r1.T @ (k.xpos - t.xpos)
+            m.eq_data[e, 6:10] = w.quat(r1.T @ k.xmat.reshape(3, 3))
+            m.eq_data[e, 10] = 1.0
+        d.eq_active[e] = int(on)
 
     def info(self) -> dict:
         i = super().info()
-        i.update(backend="mujoco", tcp_tip_z=w.TCP_Z, gripper={"type": "schmalz ECBPi 12"})
+        if self.twofg:
+            i.update(backend="mujoco", tcp_tip_z=w.TWOFG_TCP, gripper={"type": "onrobot 2FG7"})
+        else:
+            i.update(backend="mujoco", tcp_tip_z=w.TCP_Z, gripper={"type": "schmalz ECBPi 12"})
         return i
 
     # ------------------------------------------------------------- motion
@@ -221,7 +274,8 @@ class MujocoHardware(SimHardware):
                         d.qpos[self.arm], d.qvel[self.arm_dof] = self.q, 0
                         mujoco.mj_step(m, d)
                         self.latch.step(d)
-                    w.suction(m, d, self.vacuum)
+                    if not self.twofg:
+                        w.suction(m, d, self.vacuum)
                     d.qpos[self.arm] = self.q
                     mujoco.mj_forward(m, d)
                 while not self._renders.empty():
@@ -346,6 +400,21 @@ def add_cabinet_args(ap: argparse.ArgumentParser) -> None:
                          "world.cabinet_offset")  # fmt: skip
     ap.add_argument("--depth-noise", type=float, default=0.0,
                     help="depth noise, m at 1 m (grows with distance squared)")  # fmt: skip
+    ap.add_argument(
+        "--knob",
+        nargs="*",
+        type=float,
+        metavar="DX DY",
+        help="the T-handle lock and the 2FG7 (team_solution.knob's cell); DX DY: the "
+        "knob moved from where the task thinks (m, towards the free edge, up)",
+    )
+
+
+def knob_cell(knob) -> dict:
+    """``world.build``'s arguments for ``--knob [DX DY]`` (None: the door task's cell)."""
+    if knob is None:
+        return {}
+    return {"lock": "thandle", "gripper": "2fg7", "knob_shift": (list(knob) + [0.0, 0.0])[:2]}
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -358,7 +427,8 @@ def main(argv: list[str] | None = None) -> None:
     add_cabinet_args(ap)
     args = ap.parse_args(argv)
 
-    model, data = w.build(door_deg=args.door, cabinet=w.cabinet_offset(*args.cabinet))
+    model, data = w.build(door_deg=args.door, cabinet=w.cabinet_offset(*args.cabinet),
+                          **knob_cell(args.knob))  # fmt: skip
     hw = MujocoHardware(model, data, points=args.points, depth_noise=args.depth_noise)
     server = serve(hw, args.port)
     url = f"http://localhost:{args.port}"

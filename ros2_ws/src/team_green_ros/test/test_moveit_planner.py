@@ -70,3 +70,31 @@ def test_the_request_goes_to_the_goal_within_the_speed():
     assert abs(req.max_velocity_scaling_factor - 0.3) < 1e-9
     goal = {c.joint_name: c.position for c in req.goal_constraints[0].joint_constraints}
     assert np.allclose([goal[n] for n in JOINT_NAMES], np.add(HOME, 0.3))
+
+
+def test_the_knob_tasks_scene_has_the_2fg7_the_lock_and_a_ceiling_under_the_servers_limit():
+    from team_green_ros.knob_task import planner
+    from team_green_ros.moveit_planner import CEILING
+
+    class Node:
+        def create_client(self, *a):
+            return None
+
+        def get_logger(self):
+            class Log:
+                def info(self, *a):
+                    pass
+
+            return Log()
+
+    p = planner(Node())
+    sent = []
+    p._apply = sent.append
+    p.place(DoorCell.load(), None)
+    world = {o.id: o for o in sent[0].world.collision_objects}
+    tool = {a.object.id for a in sent[0].robot_state.attached_collision_objects}
+    assert {"lock", "ceiling", "door", "cabinet"} <= set(world)
+    assert tool == {"twofg_body", "finger_a", "finger_b", "d455"}
+    assert world["ceiling"].primitive_poses[0].position.z - 0.01 == CEILING < 1.6
+    p._door(90.0)  # the lock moves with the door
+    assert {o.id for o in sent[1].world.collision_objects} == {"door", "lock"}

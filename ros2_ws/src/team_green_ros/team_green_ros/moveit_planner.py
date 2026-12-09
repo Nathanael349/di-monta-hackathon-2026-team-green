@@ -47,6 +47,9 @@ RETRIES = 3
 # m: the tool's shapes grown by this. MoveIt pads the arm's links (joint_limits.yaml) but not
 # objects attached to it: with the cup 1 cm off the door it called the state valid
 TOOL_PAD = 0.025
+# m: the hardware server refuses a TCP above 1.6 m (its workspace): a ceiling just under it. MoveIt
+# took the knob task's way home over the top, to 1.601 m, and the server refused it
+CEILING = 1.58
 
 
 def quaternion(rot) -> tuple[float, float, float, float]:
@@ -108,10 +111,16 @@ class MoveItPlanner:
     """``team_solution.door.Planner`` with MoveIt. ``node``: an rclpy node being spun."""
 
     def __init__(self, node, cell_file=CELL_FILE, planning_time: float = 5.0,
-                 attempts: int = 10, timeout: float = 30.0) -> None:  # fmt: skip
+                 attempts: int = 10, timeout: float = 30.0, scene: CellScene | None = None,
+                 tool: dict | None = None, extras=None) -> None:  # fmt: skip
+        """``scene``: the cell (default: ``cell_file``'s); ``tool``: the shapes on tool0 (default:
+        the scene's, the ECBPi); ``extras(cell, cabinet, door_deg)``: more objects that move with
+        the door, ``{name: shape}`` (the knob task's lock)."""
         self.node, self.timeout = node, timeout
         self.planning_time, self.attempts = planning_time, attempts
-        self.scene = CellScene.load(cell_file)
+        self.scene = scene or CellScene.load(cell_file)
+        self.tool = tool if tool is not None else self.scene.tool
+        self.extras = extras or (lambda cell, cabinet, deg: {})
         self.plan_srv = node.create_client(GetMotionPlan, "plan_kinematic_path")
         self.scene_srv = node.create_client(ApplyPlanningScene, "apply_planning_scene")
         self.cell, self.cabinet, self.door_deg = None, None, None
@@ -138,9 +147,11 @@ class MoveItPlanner:
         """The whole scene: the cabinet moved by ``cabinet`` (None: the CAD's), the door shut,
         the table, the floor, and the tool on ``tool0``."""
         self.cell, self.cabinet = cell, cabinet
-        world = self.scene.world(cell, cabinet, 0.0)
+        world = {**self.scene.world(cell, cabinet, 0.0), **self.extras(cell, cabinet, 0.0),
+                 "ceiling": Box(np.array([4.0, 4.0, 0.02]), np.array([0, 0, CEILING + 0.01]),
+                                np.eye(3))}  # fmt: skip
         tool = []
-        for name, shape in self.scene.tool.items():
+        for name, shape in self.tool.items():
             att = AttachedCollisionObject(link_name=TOOL_LINK, touch_links=TOUCH)
             att.object = collision_object(name, padded(shape, TOOL_PAD), TOOL_LINK)
             tool.append(att)
@@ -156,9 +167,14 @@ class MoveItPlanner:
     def _door(self, deg: float) -> None:
         if self.door_deg is not None and abs(deg - self.door_deg) < 0.5:
             return
-        door = self.scene.world(self.cell, self.cabinet, deg)["door"]
+        door = {
+            "door": self.scene.world(self.cell, self.cabinet, deg)["door"],
+            **self.extras(self.cell, self.cabinet, deg),
+        }
         scene = PlanningScene(is_diff=True)
-        scene.world = PlanningSceneWorld(collision_objects=[collision_object("door", door)])
+        scene.world = PlanningSceneWorld(
+            collision_objects=[collision_object(k, v) for k, v in door.items()]
+        )
         self._apply(scene)
         self.door_deg = deg
 
