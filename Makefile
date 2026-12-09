@@ -5,6 +5,7 @@ URL  ?= http://localhost:8080
 .PHONY: help install check lint format test run dry-run gui sim sim-dry-run update-hw hooks clean
 .PHONY: ros-setup ros-image ros-build ros-shell ros-up ros-down ros-test ros-sim ros-run ros-clean
 .PHONY: install-sim mujoco-model mujoco mujoco-headless mujoco-door ros-mujoco door door-cell door-plan
+.PHONY: door-moveit
 
 # make door: DOOR_ARGS="--confirm --scale 0.1" (ask before each stage, 10 % speed)
 DOOR_ARGS ?=
@@ -39,6 +40,7 @@ help:
 	@echo "make ros-mujoco     MoveIt + RViz driving it (second terminal)"
 	@echo "make mujoco-door    watch the arm push the knob and open the door by suction"
 	@echo "make door URL=$(MUJOCO_URL)   the same task as a client, as on the robot (DOOR_ARGS=...)"
+	@echo "make door-moveit URL=...   the same, free moves planned by MoveIt (make ros-mujoco first)"
 	@echo "make door-cell      measure the door and knob in the CAD -> team_solution/door_cell.json"
 	@echo "make door-plan      how close each stage of the door task comes to the cell and itself"
 	@echo "                    (DOOR_PLAN_ARGS=--range: over moved and leaning cabinets, ~5 min)"
@@ -174,6 +176,11 @@ door-plan: data/ur20_mujoco/ur20.xml
 
 data/ur20_mujoco/ur20.xml:
 	$(MAKE) mujoco-model
+
+# The door task with its free moves planned by MoveIt: needs `make ros-mujoco` (or, in your
+# slot, `make ros-run`) running in another terminal. URL: the cell or the robot's server.
+door-moveit: ros-build
+	$(ROS_RUN) ros2 run team_green_ros door_task --url $(URL) $(DOOR_ARGS)
 
 # MoveIt's Execute goes to the MuJoCo cell (start `make mujoco` first)
 ros-mujoco: ros-build

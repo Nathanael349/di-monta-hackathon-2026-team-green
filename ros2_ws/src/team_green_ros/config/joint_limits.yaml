@@ -1,6 +1,10 @@
 # Planning limits: the hardware server's caps (docs/motion.md), not the UR20's own.
 # joint speed <= 1.0 rad/s (checked by the server), acceleration <= 1.4 rad/s^2 (not checked:
 # ours to respect). RViz's "Velocity/Acceleration Scaling" starts at 10 % (below).
+# Collision padding (m): MoveIt keeps the arm and the tool this far from everything, as the door
+# task's own plan keeps 1.5 cm (mujoco_cell/door_plan.py). Without it its paths came to 1.1 cm.
+default_robot_padding: 0.025
+default_attached_padding: 0.025
 default_velocity_scaling_factor: 0.1
 default_acceleration_scaling_factor: 0.1
 joint_limits:

@@ -19,9 +19,9 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from team_solution.geometry import posture_to_matrix, rotvec_to_matrix
+from team_solution.scene import CAD_DIR, read_stl
 
 ROOT = Path(__file__).resolve().parents[1]
-CAD_DIR = ROOT / "models"
 HAND_EYE = ROOT / "data/hand_eye.json"  # our calibration (make calib), when the server has none
 SPACING = 0.006  # m between CAD sample points
 VOXEL = 0.006  # m: the cloud thinned to one point per voxel
@@ -31,14 +31,6 @@ DOOR_MIDDLE = np.array([0.3025, 1.075, 0.1147])  # door frame: the middle of its
 
 
 # ---------------------------------------------------------------- the CAD
-
-
-def read_stl(path: str | Path) -> np.ndarray:
-    """Triangles (n, 3, 3) of a binary STL, in its units."""
-    raw = Path(path).read_bytes()
-    n = int(np.frombuffer(raw, np.uint32, 1, 80)[0])
-    rec = np.dtype([("normal", "<f4", 3), ("v", "<f4", (3, 3)), ("attr", "<u2")])
-    return np.frombuffer(raw, rec, n, 84)["v"].astype(float)
 
 
 def sample(tris: np.ndarray, spacing: float = SPACING, seed: int = 0):

@@ -4,6 +4,11 @@ Newest first. One line per change that matters to a teammate or the jury.
 
 ## [Unreleased]
 
+- Door task plans its free moves with MoveIt: `make door-moveit` (the ROS node `door_task`)
+  plans home, to the knob, to the door's edge and home again around the cell's CAD (cabinet at
+  the found pose, door at its angle, table, floor, tool), with 2.5 cm padding; the contact
+  moves stay the checked waypoints. Measured with our checker, MoveIt's paths keep 3.6 cm.
+  `team_solution/scene.py` builds the scene; `door_cell.json` now holds the table and tool.
 - Door task copes with a cabinet away from the CAD: the plan is solved again with each waypoint
   pinned to its twin in the checked plan (same arm shape), `make door-plan
   DOOR_PLAN_ARGS=--range` checks it over moved, turned and leaning cabinets, and the task stops

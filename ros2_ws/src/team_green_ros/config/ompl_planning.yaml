@@ -1,0 +1,17 @@
+# OMPL for move_group: MoveIt's defaults (moveit_configs_utils/default_configs), and a finer
+# collision check along each path segment. The default (0.005 of the joint space, wide with the
+# UR's +-2 pi joints) let paths cut 0.5 cm closer between their checked states than the padding
+# (joint_limits.yaml) allows; the planner configs come from MoveIt's ompl_defaults.yaml.
+planning_plugins:
+  - ompl_interface/OMPLPlanner
+request_adapters:
+  - default_planning_request_adapters/ResolveConstraintFrames
+  - default_planning_request_adapters/ValidateWorkspaceBounds
+  - default_planning_request_adapters/CheckStartStateBounds
+  - default_planning_request_adapters/CheckStartStateCollision
+response_adapters:
+  - default_planning_response_adapters/AddTimeOptimalParameterization
+  - default_planning_response_adapters/ValidateSolution
+  - default_planning_response_adapters/DisplayMotionPath
+ur_manipulator:
+  longest_valid_segment_fraction: 0.001

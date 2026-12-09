@@ -76,7 +76,32 @@ def measure(model) -> dict:
             "body_pos": r(p_body),
             "door_offset": r(-w.HINGE / 1000),
         },
+        "scene": _scene(r),
     }
+
+
+def _scene(r) -> dict:
+    """The rest of the cell, for a planner's collision scene (MoveIt): the table (CAD), floor
+    and base plate in the base frame; the tool's shapes on the flange (tool0 frame): cylinders
+    (radius, length) along z and the D455's box, each with its centre."""
+    r_table, p_table = w.asm_to_world(np.eye(3), np.zeros(3))
+    plate = w.BASE_PLATE / 1000
+    t = w.hand_eye()
+    r_cam = t[:3, :3] @ np.diag([1.0, -1.0, -1.0])  # as world.build places the D455's box
+    fp, ecbpi = w.FLANGE_PLATE, w.ECBPI_L
+    return {
+        "table": {"file": "di.monta_02-002-Robot_Mount_Table.stl", "rot": r(r_table),
+                  "pos": r(p_table)},
+        "floor_z": round(w.FLOOR, 6),
+        "base_plate": {"box": r([0.2, 0.2, plate]), "pos": r([0, 0, -plate / 2])},
+        "tool": {
+            "flange_plate": {"cylinder": r([0.035, fp]), "pos": r([0, 0, fp / 2])},
+            "ecbpi": {"cylinder": r([w.ECBPI_D / 2, ecbpi]), "pos": r([0, 0, fp + ecbpi / 2])},
+            "cup": {"cylinder": r([w.CUP_D / 2, w.CUP_L]), "pos": r([0, 0, w.TCP_Z - w.CUP_L / 2])},
+            "d455": {"box": r(w.CAMERA_BOX), "rot": r(r_cam),
+                     "pos": r(t[:3, 3] + r_cam @ [0, 0, w.CAMERA_BOX[2] / 2])},
+        },
+    }  # fmt: skip
 
 
 def main() -> None:

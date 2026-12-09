@@ -17,5 +17,10 @@ setup(
     install_requires=["setuptools"],
     tests_require=["pytest"],
     zip_safe=True,
-    entry_points={"console_scripts": [f"hw_bridge = {PKG}.hw_bridge:main"]},
+    entry_points={
+        "console_scripts": [
+            f"hw_bridge = {PKG}.hw_bridge:main",
+            f"door_task = {PKG}.door_task:main",
+        ]
+    },
 )

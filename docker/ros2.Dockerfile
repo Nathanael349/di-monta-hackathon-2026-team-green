@@ -11,7 +11,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 # MoveIt (move_group, OMPL, KDL IK, RViz plugin), the UR20 model and its MoveIt config,
 # and the Python deps of team_solution (numpy, pyyaml, pillow) from apt, so they match
-# the ROS Python (3.12, numpy 1.26).
+# the ROS Python (3.12, numpy 1.26); scipy for the door task's ICP (--perceive).
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ros-jazzy-moveit-ros-move-group \
       ros-jazzy-moveit-planners-ompl \
@@ -25,7 +25,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       ros-jazzy-robot-state-publisher \
       ros-jazzy-control-msgs \
       python3-colcon-common-extensions \
-      python3-yaml python3-pil python3-pytest \
+      python3-yaml python3-pil python3-scipy python3-pytest \
       libgl1-mesa-dri \
     && rm -rf /var/lib/apt/lists/*
 

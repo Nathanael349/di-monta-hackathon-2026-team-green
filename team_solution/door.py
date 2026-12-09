@@ -43,6 +43,7 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 import numpy as np
 
@@ -134,13 +135,30 @@ class DoorCell:
 class Stage:
     """One motion of the plan: ``move_joints`` to ``waypoints[0]`` (``kind`` "joints") or
     ``move_path`` through them ("path"), with the door at ``door[i]`` deg as the arm reaches
-    waypoint ``i`` (``door[0]``: at the start). ``contact``: the cup may touch the knob or door."""
+    waypoint ``i`` (``door[0]``: at the start). ``contact``: the cup may touch the knob or door.
+    ``free``: only where it ends matters, so a motion planner may choose the way (``Planner``)."""
 
     name: str
     kind: str
     waypoints: list[list[float]]
     door: list[float]
     contact: bool = False
+    free: bool = False
+
+
+class Planner(Protocol):
+    """
+    Plans the free moves (``Stage.free``, and home) around the cell; the contact moves stay the
+    checked waypoints. ``team_green_ros.moveit_planner.MoveItPlanner`` (MoveIt, in the ROS
+    container) is one. Without a planner the free moves are the checked joint moves.
+    """
+
+    def place(self, cell: DoorCell, cabinet: np.ndarray | None) -> None:
+        """The cabinet (``cell``: the CAD's) moved by ``cabinet`` (4x4; None: the CAD's)."""
+
+    def plan(self, start, goal, door_deg: float, speed: float):
+        """``(times, positions)`` from joints ``start`` to ``goal`` with the door open
+        ``door_deg``, at most ``speed`` rad/s, for ``hw.run_trajectory``."""
 
 
 # ---------------------------------------------------------------- planning
@@ -244,7 +262,7 @@ def plan_push(ref: DoorCell, pop_deg: float = POP_DEG, cabinet=None) -> list[Sta
     """From home: to the knob, push its top back, back off clear of the door as it pops."""
     k = plan_knob(ref, cabinet)
     return [
-        Stage("to the knob", "joints", [k[0]], [0, 0]),
+        Stage("to the knob", "joints", [k[0]], [0, 0], free=True),
         Stage("push the knob", "path", k[1:3], [0, 0, 0], contact=True),
         Stage("clear of the door", "path", [k[1], k[0], k[3]], [0, 0, pop_deg, pop_deg], True),
     ]
@@ -299,7 +317,7 @@ def plan_open(ref: DoorCell, start_deg: float, end_deg: float = MAX_OPEN, cabine
                 "the door's edge")  # fmt: skip
     s = start_deg
     stages = [
-        Stage("to the door's edge", "joints", [q[0]], [s, s]),
+        Stage("to the door's edge", "joints", [q[0]], [s, s], free=True),
         Stage("onto the edge", "path", [q[1], q[2]], [s, s, s], contact=True),
         Stage("swing it open", "path", q[2:], [s, *angles], contact=True),  # q[2]: the grip
     ]
@@ -311,7 +329,7 @@ def plan_open(ref: DoorCell, start_deg: float, end_deg: float = MAX_OPEN, cabine
         fold = [[lq[-1][0], *FOLD, lq[-1][5]], [0.0, *FOLD, 0.0]]
         leaves[a] = [
             Stage("off the door", "path", lq, [a] * 3, contact=True),
-            Stage("fold in, home", "path", [*fold, HOME], [a] * 4),
+            Stage("fold in, home", "path", [*fold, HOME], [a] * 4, free=True),
         ]
     return stages, leaves
 
@@ -336,6 +354,21 @@ def cabinet_shift(cell: DoorCell, t: np.ndarray) -> dict:
     }
 
 
+def cabinet_offset(cell: DoorCell, dx: float = 0.0, dy: float = 0.0, yaw_deg: float = 0.0,
+                   lean_away_deg: float = 0.0, lean_x_deg: float = 0.0) -> np.ndarray:  # fmt: skip
+    """4x4: the inverse of ``cabinet_shift``, as ``mujoco_cell.world.cabinet_offset`` (no MuJoCo
+    needed: the ROS container runs it)."""
+    rx, ry, rz = np.radians([lean_away_deg, lean_x_deg, yaw_deg])
+    turn = rotvec_to_matrix(np.array([0.0, 0.0, rz]))
+    away = rotvec_to_matrix(np.array([rx, 0.0, 0.0]))
+    side = rotvec_to_matrix(np.array([0.0, ry, 0.0]))
+    foot = cell.door_point(DOOR_FOOT)
+    t = np.eye(4)
+    t[:3, :3] = turn @ away @ side
+    t[:3, 3] = foot + [dx, dy, 0] - t[:3, :3] @ foot
+    return t
+
+
 def check_range(cell: DoorCell, t: np.ndarray) -> dict:
     """``cabinet_shift``, if within ``CHECKED`` (where the plan was checked); else ``DoorError``."""
     shift = cabinet_shift(cell, t)
@@ -357,8 +390,24 @@ def _check(result: dict, what: str) -> dict:
     return result
 
 
-def _run(hw, stage: Stage, speed: float) -> None:
-    if stage.kind == "joints":
+def _go(hw, planner: Planner | None, goal, door_deg: float, speed: float, what: str) -> None:
+    """To joints ``goal``: planned around the cell by ``planner``, else a joint move."""
+    if planner is None:
+        _check(hw.move_joints(list(goal), speed=speed), what)
+        return
+    start = hw.joints()
+    if np.abs(np.subtract(start, goal)).max() < 1e-3:
+        log.info("%s: already there", what)
+        return
+    times, positions = planner.plan(start, list(goal), door_deg, speed)
+    log.info("%s: planned, %d points, %.1f s", what, len(times), times[-1])
+    _check(hw.run_trajectory(times, positions), what)
+
+
+def _run(hw, stage: Stage, speed: float, planner: Planner | None = None) -> None:
+    if planner is not None and stage.free:
+        _go(hw, planner, stage.waypoints[-1], stage.door[-1], speed, stage.name)
+    elif stage.kind == "joints":
         _check(hw.move_joints(stage.waypoints[0], speed=speed), stage.name)
     else:
         _check(hw.move_path(stage.waypoints, speed=speed), stage.name)
@@ -411,8 +460,8 @@ class Terminal:
 
 
 def open_door(hw, cell: DoorCell, *, perceive: bool = False, cabinet=None, dry_run: bool = False,
-              confirm=None, scale: float = 1.0, latched=None,
-              before_open=None) -> dict:  # fmt: skip
+              confirm=None, scale: float = 1.0, latched=None, before_open=None,
+              planner: Planner | None = None) -> dict:  # fmt: skip
     """
     Run it on ``hw`` (``HardwareClient``, or anything with its methods), from ``cell`` (the CAD's
     poses: the checked plan). Where the cabinet really is, if not there: ``perceive`` (the
@@ -421,7 +470,9 @@ def open_door(hw, cell: DoorCell, *, perceive: bool = False, cabinet=None, dry_r
     the checked one. ``dry_run``: only find the cabinet, no contact. ``confirm(step)`` is called
     before each stage and may raise to stop. ``scale``: speed factor (new motions: 0.1, then 0.5,
     then 1). ``latched(hw)``: asked while opening; True stops it. ``before_open()``: called just
-    before opening (the terminal: forget earlier Enters).
+    before opening (the terminal: forget earlier Enters). ``planner``: plans the free moves
+    (home, to the knob, to the door's edge, home again) around the cell, e.g. MoveIt; the
+    contact moves are the checked waypoints either way.
     Returns ``{"pop_deg", "open_deg"}`` (``open_deg``: planned), and the ``"cabinet"`` shift.
     """
     if not 0 < scale <= 1:
@@ -431,8 +482,12 @@ def open_door(hw, cell: DoorCell, *, perceive: bool = False, cabinet=None, dry_r
     fast, slow = SPEED * scale, SLOW * scale
     out: dict = {}
     eyes, ref = None, cell
+    truth = _truth(hw)
+    shut = truth["deg"] if truth else 0.0  # sim only: the truth; on the robot: shut, as found
+    if planner is not None:
+        planner.place(ref, None if cabinet is None else np.asarray(cabinet, float))
     confirm("home")
-    _check(hw.move_joints(HOME, speed=fast), "home")
+    _go(hw, planner, HOME, shut, fast, "home")
     if perceive:
         from team_solution import perceive as eyes
 
@@ -442,16 +497,18 @@ def open_door(hw, cell: DoorCell, *, perceive: bool = False, cabinet=None, dry_r
         out["cabinet"] = check_range(ref, cabinet)  # stops if further than checked
         log.info("cabinet from the CAD: %s", {k: round(v, 3) for k, v in out["cabinet"].items()})
         cell = ref.moved(cabinet)
+        if planner is not None:
+            planner.place(ref, cabinet)
     if dry_run:
         confirm("home")
-        _check(hw.move_joints(HOME, speed=fast), "home")
+        _go(hw, planner, HOME, shut, fast, "home")
         return out
 
     # 1. push the knob, if the door can then be opened: don't unlatch a door out of reach
     plan_open(ref, POP_DEG, cabinet=cabinet)
     for stage in plan_push(ref, cabinet=cabinet):
         confirm(stage.name)
-        _run(hw, stage, fast if stage.kind == "joints" else slow)
+        _run(hw, stage, fast if stage.kind == "joints" else slow, planner)
 
     # 2. where the door is now, just before the grip
     truth = _truth(hw)
@@ -474,7 +531,7 @@ def open_door(hw, cell: DoorCell, *, perceive: bool = False, cabinet=None, dry_r
     # door, solved (and pinned) before the cup touches
     (to_edge, onto, swing), leaves = plan_open(ref, pop, cabinet=cabinet)
     confirm(f"grip the door's edge at {pop:.1f} deg")
-    _run(hw, to_edge, fast)
+    _run(hw, to_edge, fast, planner)
     _run(hw, onto, slow)
     _check(hw.gripper("close"), "vacuum on")
     truth = _truth(hw)
@@ -490,7 +547,7 @@ def open_door(hw, cell: DoorCell, *, perceive: bool = False, cabinet=None, dry_r
     _check(hw.gripper("open"), "vacuum off")
     for stage in leaves[deg]:
         confirm(stage.name)
-        _run(hw, stage, slow if stage.contact else fast)
+        _run(hw, stage, slow if stage.contact else fast, planner)
     truth = _truth(hw)
     if truth:
         log.info("door (sim only, true): %s", truth)
@@ -515,7 +572,9 @@ def _swing(hw, swing: Stage, speed: float, latched) -> float:
     return reached
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, planner: Planner | None = None) -> int:
+    """The command line; ``planner``: see ``open_door`` (``team_green_ros``'s ``door_task``
+    passes MoveIt's)."""
     ap = argparse.ArgumentParser(prog="team_solution.door", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)  # fmt: skip
     ap.add_argument("--url", default="http://localhost:8080", help="hardware server")
@@ -526,6 +585,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--scale", type=float, default=1.0, help="speed factor: 0.1, 0.5, then 1")
     ap.add_argument("--latch-deg", type=float, default=MAX_OPEN,
                     help="sim only: the door latches at this true angle")  # fmt: skip
+    ap.add_argument("--cabinet", nargs="+", type=float, metavar="DX DY YAW [LEAN_AWAY LEAN_X]",
+                    help="sim only: where the cabinet is, if the MuJoCo cell was started with "
+                         "it moved (its --cabinet); on the robot: --perceive")  # fmt: skip
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     hw = HardwareClient(args.url)
@@ -537,8 +599,10 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         out = open_door(hw, DoorCell.load(args.cell), perceive=args.perceive,
+                        cabinet=cabinet_offset(DoorCell.load(args.cell), *args.cabinet)
+                        if args.cabinet else None,
                         dry_run=args.dry_run, confirm=term.ask if term and args.confirm else None,
-                        scale=args.scale, latched=latched,
+                        scale=args.scale, latched=latched, planner=planner,
                         before_open=term.drain if term else None)  # fmt: skip
     except (DoorError, HardwareError, ValueError) as err:
         logging.error("stopped: %s", err)

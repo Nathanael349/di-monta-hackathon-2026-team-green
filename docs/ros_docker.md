@@ -51,6 +51,7 @@ In RViz (*MotionPlanning* panel, *Planning* tab):
 | `make ros-sim` | MoveIt + RViz + bridge on `SimHardware` |
 | `make ros-mujoco` | the same against the MuJoCo cell (`make mujoco` first, [mujoco.md](mujoco.md)) |
 | `make ros-run` | the same against the hardware server `URL=` (default `http://localhost:8080`). **Your slot only** |
+| `make door-moveit URL=...` | the door task with its free moves planned by MoveIt (needs `ros-mujoco` or `ros-run` running) |
 | `TIME_SCALE=10 make ros-run` | stretch every trajectory ×10 (also works with `ros-sim`) |
 | `make ros-shell` | shell in the container (ROS sourced; `ros2 topic list`, ...) |
 | `make ros-up` / `ros-down` | long-lived container, then `docker compose -f docker/docker-compose.yml exec ros2 bash` |
@@ -113,6 +114,44 @@ make ros-sim                # if you touched the bridge or MoveIt config: Plan +
 
 In the merge request, say which of these you ran.
 
+## The door task with MoveIt
+
+`make door-moveit` runs the door task ([mujoco.md](mujoco.md#the-door)) as the ROS node
+`door_task`, with `MoveItPlanner` planning its free moves: home, to the knob, to the door's
+edge, and home after letting go. The contact moves (pushing the knob, onto the edge, the swing,
+off the edge) stay the task's own checked waypoints: they follow the door and the arc about its
+hinge, which a planner doesn't know. Every motion goes to the hardware server as
+`hw.run_trajectory` or `move_path`, which checks it before anything moves.
+
+```bash
+make mujoco                                       # 1: the cell
+make ros-mujoco                                   # 2: MoveIt + RViz (you see the scene)
+make door-moveit URL=http://localhost:8081        # 3: the task
+make door-moveit URL=http://localhost:8081 DOOR_ARGS="--cabinet 0.05 -0.05 -3 2 -4"  # moved
+```
+
+(`--cabinet` tells the task where the cell's cabinet is when `make mujoco` was started with the
+same `--cabinet`; on the robot `--perceive` finds it.)
+
+MoveIt's collision scene is built from `team_solution/door_cell.json` (`team_solution/scene.py`):
+the cabinet's and door's CAD at the found pose and the door's current angle, the table, the
+floor, and the tool (ECBPi, cup, D455) attached to `tool0`. Two settings keep its paths clear,
+both found by measuring MoveIt's paths with `mujoco_cell.door_plan`'s checker:
+
+- **Padding 2.5 cm** on the arm (`joint_limits.yaml`) and on the tool. MoveIt doesn't pad objects
+  attached to the arm (with the cup 1 cm off the door it called the state valid), so
+  `MoveItPlanner` grows the tool's shapes itself (`TOOL_PAD`).
+- **A finer collision check along each path** (`ompl_planning.yaml`,
+  `longest_valid_segment_fraction`): with the default, paths passed 0.5 cm closer between their
+  checked states.
+
+With both, 11 runs over 5 cabinet poses kept at least 3.6 cm from the cell and 4.1 cm from the
+arm itself. Without them, paths came within 0.1 cm of the door. OMPL is random: a path that
+fails MoveIt's final check is planned again (3 tries), then the task stops before moving.
+
+`--perceive` needs scipy in the image (`make ros-setup` after this change; it needs about
+2 GB of free disk).
+
 ## On the hardware PC
 
 - **Ask the organisers first** whether Docker may run there. Until then, `make run` (plain venv)
@@ -123,8 +162,9 @@ In the merge request, say which of these you ran.
 
 ## Next steps
 
-- Collision objects for the table, the object and the workspace box, in the planning scene.
-  Today MoveIt can plan a path that leaves the box (e.g. TCP above z = 1.6 m). The server and
+- Collision objects in RViz's own planning (the door task adds the cell's; RViz's interactive
+  planning only sees them while `door-moveit` has placed them). The workspace box isn't one:
+  MoveIt can plan a path that leaves the box (e.g. TCP above z = 1.6 m). The server and
   `SimHardware` then refuse it and nothing moves, but you have to plan again.
 - The TCP and gripper in the URDF (from `hw.info()["tcp_offset"]`), so you can drag the TCP
   instead of `tool0`.

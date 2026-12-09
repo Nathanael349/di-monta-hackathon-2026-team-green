@@ -172,12 +172,32 @@ def test_door_cell_file_matches_the_model():
 
     model, _ = w.build()
     measured, filed = measure(model), json.loads(CELL_FILE.read_text())
-    measured.update(measured.pop("cad"))
-    filed.update(filed.pop("cad"))
-    for k, v in measured.items():  # `make door-cell` writes it anew
-        assert filed[k] == v if isinstance(v, str) else np.allclose(filed[k], v, atol=1e-5), k
+
+    def same(a, b, key=""):  # `make door-cell` writes it anew
+        if isinstance(a, dict):
+            assert a.keys() == b.keys(), key
+            for k in a:
+                same(a[k], b[k], f"{key}.{k}")
+        else:
+            assert a == b if isinstance(a, str) else np.allclose(a, b, atol=1e-5), key
+
+    same(measured, filed)
     door = DoorCell.load()
     data = mujoco.MjData(model)
+    mujoco.mj_kinematics(model, data)
+    t0 = data.body("tool0")
+    for name, shape in filed["scene"]["tool"].items():  # the tool's shapes, as the model's
+        g = data.geom("d455_body" if name == "d455" else name)
+        assert np.allclose(t0.xmat.reshape(3, 3).T @ (g.xpos - t0.xpos), shape["pos"], atol=1e-5), (
+            name
+        )
+        size = model.geom("d455_body" if name == "d455" else name).size
+        want = (
+            np.array(shape["box"]) / 2
+            if "box" in shape
+            else [shape["cylinder"][0], shape["cylinder"][1] / 2]
+        )
+        assert np.allclose(size[: len(want)], want), name
     for deg in (0, 10, 80):  # its hinge turns the door as the model's does
         data.qpos[model.joint("door").qposadr[0]] = np.radians(deg)
         mujoco.mj_kinematics(model, data)
@@ -245,12 +265,20 @@ def test_door_plan_keeps_clear_of_the_cell_and_of_itself(pop, cabinet):
 
 
 def test_cabinet_shift_reads_back_the_offset_and_the_guard_keeps_to_the_checked_range():
-    from team_solution.door import CHECKED, DoorCell, DoorError, cabinet_shift, check_range
+    from team_solution.door import (
+        CHECKED,
+        DoorCell,
+        DoorError,
+        cabinet_offset,
+        cabinet_shift,
+        check_range,
+    )
 
     cell, args = DoorCell.load(), (0.03, -0.02, 2.0, -3.0, 1.5)
     shift = cabinet_shift(cell, w.cabinet_offset(*args))
     got = [shift[k] for k in ("dx_m", "dy_m", "turn_deg", "lean_away_deg", "lean_x_deg")]
     assert np.allclose(got, args, atol=1e-9) and abs(shift["up_m"]) < 1e-9
+    assert np.allclose(cabinet_offset(cell, *args), w.cabinet_offset(*args))  # no MuJoCo: ROS
     check_range(cell, w.cabinet_offset(*LEANING))
     away = CHECKED["lean_away_deg"][1] + 1
     with pytest.raises(DoorError, match="lean_away_deg"):
@@ -266,12 +294,28 @@ class _Robot(HardwareClient):
         return s
 
 
+class _Planner:
+    """A stand-in for MoveIt (team_green_ros.moveit_planner): straight in joint space."""
+
+    def __init__(self) -> None:
+        self.placed, self.plans = [], []
+
+    def place(self, cell, cabinet) -> None:
+        self.placed.append(cabinet)
+
+    def plan(self, start, goal, door_deg, speed):
+        self.plans.append((list(goal), door_deg))
+        t = 1.5 * np.abs(np.subtract(goal, start)).max() / speed
+        s = np.linspace(0, 1, 20)
+        return list(s * t), [list((1 - a) * np.asarray(start) + a * np.asarray(goal)) for a in s]
+
+
 @pytest.mark.parametrize(
-    "robot, cabinet",
-    [(False, None), (True, None), (False, LEANING)],
-    ids=["sim-latch-at-90", "robot-no-door-state", "sim-cabinet-moved-and-leaning"],
+    "robot, cabinet, planner",
+    [(False, None, False), (True, None, False), (False, LEANING, False), (False, None, True)],
+    ids=["sim-latch-at-90", "robot-no-door-state", "sim-cabinet-moved-and-leaning", "planner"],
 )
-def test_door_task_pushes_the_knob_and_opens_the_door_in_one_grip(robot, cabinet):
+def test_door_task_pushes_the_knob_and_opens_the_door_in_one_grip(robot, cabinet, planner):
     """Over HTTP: the door's angle is the truth, or assumed (robot). The cabinet where the CAD
     has it, or moved and leaning (as perception would find it), the plan pinned to the CAD's."""
     from team_solution.door import HOME, MAX_OPEN, DoorCell, open_door, sim_latched
@@ -298,7 +342,9 @@ def test_door_task_pushes_the_knob_and_opens_the_door_in_one_grip(robot, cabinet
             return gripper(action, **k)
 
         client.gripper = grip
-        out = open_door(client, DoorCell.load(), cabinet=t, latched=sim_latched(90.0))
+        plans = _Planner() if planner else None
+        out = open_door(client, DoorCell.load(), cabinet=t, latched=sim_latched(90.0),
+                        planner=plans)  # fmt: skip
     finally:
         server.shutdown()
         stop.set()
@@ -312,10 +358,16 @@ def test_door_task_pushes_the_knob_and_opens_the_door_in_one_grip(robot, cabinet
         # upright it pops about 8.5 deg; leaning away, its weight holds it back (about 3.5)
         assert 7 < out["pop_deg"] < 11 if cabinet is None else 3 <= out["pop_deg"] < 7
         assert 89.5 <= let_go[0] < 95 and abs(let_go[0] - out["open_deg"]) < 2  # latched
-    if cabinet is None:  # upright, the hinge's friction holds it open; leaning away, it swings
-        assert abs(door["deg"] - let_go[0]) < 2  # back: the simulation has no floor latch
+    # upright, the hinge's friction holds it open; leaning away, it swings back: the simulation
+    # has no floor latch. The stand-in planner's straight line home sweeps it open further
+    if cabinet is None and not planner:
+        assert abs(door["deg"] - let_go[0]) < 2
     assert not door["gripped"]
     assert np.allclose(hw.joints(), HOME, atol=1e-6)
+    if planner:  # the free moves, planned: to the knob, to the door's edge, home (not the first:
+        goals = [g for g, _ in plans.plans]  # already there); the contact moves aren't
+        assert plans.placed == [None] and len(goals) == 3 and np.allclose(goals[-1], HOME)
+        assert [round(d) for _, d in plans.plans] == [0, round(out["pop_deg"]), 92]
 
 
 def test_door_task_stops_before_moving_for_a_cabinet_outside_the_checked_range():
@@ -328,6 +380,9 @@ def test_door_task_stops_before_moving_for_a_cabinet_outside_the_checked_range()
         def move_joints(self, joints, **k):
             self.moves.append(joints)
             return {"status": "arrived"}
+
+        def state(self) -> dict:
+            return {}  # the robot's server: no door
 
     arm, far = Arm(), w.cabinet_offset(dx=CHECKED["dx_m"][1] + 0.02)
     with pytest.raises(DoorError, match="dx_m"):

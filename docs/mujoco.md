@@ -133,6 +133,10 @@ only*: how far the door popped, whether the cup gripped (the ECBPi's signal isn'
 you **press Enter** in the terminal; put your sensor's check in its place (`latched(hw)` in
 `open_door`).
 
+**With MoveIt.** `make door-moveit` runs the same task with its free moves (home, to the knob,
+to the door's edge, home again) planned by MoveIt around the cell instead of the fixed joint
+moves; see [ros_docker.md](ros_docker.md#the-door-task-with-moveit).
+
 ### On the robot
 
 The robot gets the same commands. In your slot, with a hand on the e-stop, raising the speed
