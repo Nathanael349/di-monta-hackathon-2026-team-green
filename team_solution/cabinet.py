@@ -26,6 +26,7 @@ HAND_EYE = ROOT / "data/hand_eye.json"  # our calibration (make calib), when the
 SPACING = 0.006  # m between CAD sample points
 VOXEL = 0.006  # m: the cloud thinned to one point per voxel
 MIN_DEPTH = 0.3  # m: the D455 measures nothing nearer (~0.4 m); what is there is noise
+MAX_DEPTH = 2.5  # m: further is not the cell (slot 9.12: 2-8 % of readings, up to 65 m)
 STARTS_YAW = (-8, -4, 0, 4, 8)  # deg: where the cabinet ICP starts from, turned ...
 STARTS_OUT = (-0.08, 0.0, 0.08)  # m: ... and moved out of its front
 DOOR_MIDDLE = np.array([0.3025, 1.075, 0.1147])  # door frame: the middle of its front
@@ -117,7 +118,7 @@ def depth_cloud(frame: dict, stride: int = 2, t_flange_cam=None) -> np.ndarray:
     """The frame's depth as points in the base frame (m), thinned to one per ``VOXEL``."""
     k = frame["intrinsics"]
     z = frame["depth"][::stride, ::stride].astype(float) * frame["depth_scale"]
-    v, u = np.nonzero(z > MIN_DEPTH)  # nearer: no real reading (e.g. the gripper in view)
+    v, u = np.nonzero((z > MIN_DEPTH) & (z < MAX_DEPTH))  # nearer: noise (the gripper)
     z = z[v, u]
     u, v = u * stride, v * stride
     cam = np.column_stack([(u - k["cx"]) * z / k["fx"], (v - k["cy"]) * z / k["fy"], z])
@@ -150,6 +151,7 @@ def icp(
     damping=1.0,
     tree=None,
     planar=False,
+    along=None,
 ):
     """
     Point-to-plane ICP: ``t`` (4x4) such that ``t`` applied to the model fits ``scene``, from
@@ -172,10 +174,16 @@ def icp(
                 raise ValueError(f"ICP: only {ok.sum()} points within {dmax} m of the CAD")
             p, q, n = p[ok], model[i[ok]], model_n[i[ok]]
             r = np.einsum("ij,ij->i", p - q, n)
-            j = np.column_stack([np.cross(p, n), n])[:, free]  # d r / d (rotation, translation)
-            h = j.T @ j + damping * np.eye(len(free))
+            j = np.column_stack([np.cross(p, n), n])  # d r / d (rotation, translation)
             x = np.zeros(6)
-            x[free] = -np.linalg.solve(h, j.T @ r)
+            if along is not None:
+                j = np.column_stack([j[:, 2], j[:, 3:] @ along])
+                step = -np.linalg.solve(j.T @ j + damping * np.eye(2), j.T @ r)
+                x[2], x[3:] = step[0], step[1] * along
+            else:
+                j = j[:, free]
+                h = j.T @ j + damping * np.eye(len(free))
+                x[free] = -np.linalg.solve(h, j.T @ r)
             da = np.eye(4)
             da[:3, :3], da[:3, 3] = rotvec_to_matrix(x[:3]), x[3:]
             a = da @ a
@@ -186,7 +194,8 @@ def icp(
 
 
 def fit_cabinet(cloud, cad: CabinetCad, cell, t0=None, near=None, radius: float = 0.3,
-                guess=None, wide: bool = False, planar: bool = False):  # fmt: skip
+                guess=None, wide: bool = False, planar: bool = False,
+                along=None):  # fmt: skip
     """
     The cabinet's pose correction ``t`` (real = ``t`` @ CAD placement) from a cloud of the door
     shut, with ``(rms, inlier fraction)``. Without ``t0``: ICP from several starts around
@@ -248,7 +257,7 @@ def fit_cabinet(cloud, cad: CabinetCad, cell, t0=None, near=None, radius: float 
         keep = np.linalg.norm(near_model, axis=1) < radius + 0.05
         model, model_n = model[keep], model_n[keep]
         scene = scene[np.linalg.norm(scene - near, axis=1) < radius]
-    return icp(scene, model, model_n, t0, planar=planar)
+    return icp(scene, model, model_n, t0, planar=planar, along=along)
 
 
 def _turned(centre, yaw_deg: float, shift) -> np.ndarray:

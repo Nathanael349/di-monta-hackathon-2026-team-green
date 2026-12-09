@@ -40,7 +40,7 @@ from pathlib import Path
 
 import numpy as np
 
-from team_solution import cabinet
+from team_solution import cabinet, intake
 from team_solution.door import (
     CELL_FILE,
     CHECKED,
@@ -84,17 +84,33 @@ def cloud_of(frames: list[dict]) -> np.ndarray:
     return cabinet.voxel_down(np.vstack([cabinet.depth_cloud(f) for f in frames]))
 
 
-def fit(frames, cad, cell, t0=None, near=None, guess=None, wide=False, planar=False) -> dict:
-    """The cabinet in ``frames``: ``{"t", "rms", "inliers", "shift", "accepted", "knob"}``."""
+def fit(frames, cad, cell, t0=None, near=None, guess=None, wide=False, planar=False,
+        use_intake=False) -> dict:  # fmt: skip
+    """The cabinet in ``frames``: ``{"t", "rms", "inliers", "shift", "accepted", "knob"}``.
+    ``use_intake``: start from the intake's circle (``team_solution.intake``), then a planar ICP;
+    its per-frame finds go in ``"intake"``."""
     cloud = cloud_of(frames)
+    found, along = None, None
+    if use_intake and t0 is None:
+        found = [r for r in (intake.find_intake(f, cell, guess) for f in frames) if r is not None]
+        if found:
+            t0 = intake.pose_from_intake(cell, [r["centre"] for r in found],
+                                         [r["normal"] for r in found])  # fmt: skip
+            planar = True
+            along = t0[:3, :3] @ cell.door_frame(0.0)[1][:, 2]  # ICP: only the distance, turn
+            off = np.round(np.median([r["from_cad_mm"] for r in found], 0))
+            log.info("intake: found in %d of %d frames; from the CAD: %s mm", len(found),
+                     len(frames), off)  # fmt: skip
+        else:
+            log.warning("intake: not found in any frame; ICP alone")
     t, rms, frac = cabinet.fit_cabinet(cloud, cad, cell, t0=t0, near=near, guess=guess,
-                                       wide=wide, planar=planar)  # fmt: skip
+                                       wide=wide, planar=planar, along=along)  # fmt: skip
     try:
         check_range(cell, t)
         accepted = ""
     except DoorError as err:
         accepted = str(err)
-    return {
+    out = {
         "t": t,
         "rms_mm": rms * 1000,
         "inliers": frac,
@@ -103,6 +119,11 @@ def fit(frames, cad, cell, t0=None, near=None, guess=None, wide=False, planar=Fa
         "accepted": accepted,
         "knob": cell.moved(t).knob,
     }
+    if found:
+        out["intake"] = [{k: v for k, v in r.items() if k not in ("centre", "normal")}
+                         | {"centre": r["centre"].tolist()} for r in found]  # fmt: skip
+        out["intake_shift"] = cabinet_shift(cell, t0)
+    return out
 
 
 def report(what: str, r: dict) -> None:
@@ -234,6 +255,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--planar", action="store_true",
                     help="fit only the turn and the horizontal shift (the cabinet on the floor): "
                          "for a camera close to the door (< 0.6 m)")  # fmt: skip
+    ap.add_argument("--intake", action="store_true",
+                    help="start from the round bottle intake seen in colour (then --planar): "
+                         "for a close view where the depth sees mostly flat panel")  # fmt: skip
     ap.add_argument("--near", action="store_true", help="then move close to the knob and refit")
     ap.add_argument("--push", action="store_true", help="then push the knob (implies --near)")
     ap.add_argument("--scale", type=float, default=0.1, help="speed factor: 0.1, 0.5, then 1")
@@ -289,7 +313,8 @@ def run(args, out: Path, viz: Viz | None = None) -> int:
     if args.record:
         record(frames, out / "far", "far")
     guess = cabinet_offset(cell, *args.guess) if args.guess else None
-    far = fit(frames, cad, cell, guess=guess, wide=args.wide, planar=args.planar)
+    far = fit(frames, cad, cell, guess=guess, wide=args.wide, planar=args.planar,
+              use_intake=args.intake)  # fmt: skip
     report("cabinet, from here", far)
     far["overlay_agree"] = overlay(frames[0], cad, cell, far["t"], out / "overlay_far.png")
     _show(viz, "far", frames, t_fc, far, out / "overlay_far.png")
