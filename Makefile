@@ -5,11 +5,12 @@ URL  ?= http://localhost:8080
 .PHONY: help install check lint format test run dry-run gui sim sim-dry-run update-hw hooks clean
 .PHONY: ros-setup ros-image ros-build ros-shell ros-up ros-down ros-test ros-sim ros-run ros-clean
 .PHONY: install-sim mujoco-model mujoco mujoco-headless mujoco-door ros-mujoco door door-cell door-plan
-.PHONY: door-moveit locate install-viz
+.PHONY: door-moveit locate install-viz sweep collect
 
 # make door: DOOR_ARGS="--confirm --scale 0.1" (ask before each stage, 10 % speed)
 DOOR_ARGS ?=
 LOCATE_ARGS ?=
+SWEEP_ARGS ?=
 # own PC: SIM_ARGS="--replay data/cell_recordings --points data/points.yaml"
 SIM_ARGS ?=
 # The team template, from which the organisers hand out new versions of the hardware
@@ -43,6 +44,8 @@ help:
 	@echo "make door URL=$(MUJOCO_URL)   the same task as a client, as on the robot (DOOR_ARGS=...)"
 	@echo "make door-moveit URL=...   the same, free moves planned by MoveIt (make ros-mujoco first)"
 	@echo "make locate URL=...  find the cabinet from where the arm is (LOCATE_ARGS=\"--near --push\")"
+	@echo "make collect URL=... record frames along po1 -> po2 (GUI points), no fit"
+	@echo "make sweep URL=...   the same, then the cabinet from all frames"
 	@echo "                    add --viz web to LOCATE_ARGS / DOOR_ARGS: a live 3D view on :9090"
 	@echo "                    (make install-viz first)"
 	@echo "make door-cell      measure the door and knob in the CAD -> team_solution/door_cell.json"
@@ -85,6 +88,12 @@ door:
 # LOCATE_ARGS="--near --push") refit from close and push the knob. Every motion asks first.
 locate:
 	$(BIN)/python -m team_solution.locate --url $(URL) $(LOCATE_ARGS)
+
+sweep:
+	$(BIN)/python -m team_solution.sweep --url $(URL) $(SWEEP_ARGS)
+
+collect:
+	$(BIN)/python -m team_solution.sweep --url $(URL) --no-fit $(SWEEP_ARGS)
 
 gui:
 	python3 -m webbrowser -t "$(URL)"
