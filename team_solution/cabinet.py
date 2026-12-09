@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HAND_EYE = ROOT / "data/hand_eye.json"  # our calibration (make calib), when the server has none
 SPACING = 0.006  # m between CAD sample points
 VOXEL = 0.006  # m: the cloud thinned to one point per voxel
+MIN_DEPTH = 0.3  # m: the D455 measures nothing nearer (~0.4 m); what is there is noise
 STARTS_YAW = (-8, -4, 0, 4, 8)  # deg: where the cabinet ICP starts from, turned ...
 STARTS_OUT = (-0.08, 0.0, 0.08)  # m: ... and moved out of its front
 DOOR_MIDDLE = np.array([0.3025, 1.075, 0.1147])  # door frame: the middle of its front
@@ -116,7 +117,7 @@ def depth_cloud(frame: dict, stride: int = 2, t_flange_cam=None) -> np.ndarray:
     """The frame's depth as points in the base frame (m), thinned to one per ``VOXEL``."""
     k = frame["intrinsics"]
     z = frame["depth"][::stride, ::stride].astype(float) * frame["depth_scale"]
-    v, u = np.nonzero(z > 0)
+    v, u = np.nonzero(z > MIN_DEPTH)  # nearer: no real reading (e.g. the gripper in view)
     z = z[v, u]
     u, v = u * stride, v * stride
     cam = np.column_stack([(u - k["cx"]) * z / k["fx"], (v - k["cy"]) * z / k["fy"], z])

@@ -90,3 +90,20 @@ def test_cartesian_trajectory_runs_in_sim():
     )
     assert hw.run_trajectory(t, q)["status"] == "arrived"
     assert np.allclose(hw.tcp_posture()[:3], postures[-1][:3], atol=1e-4)
+
+
+def test_depth_nearer_than_the_camera_can_measure_is_dropped():
+    """The gripper in the D455's view: depth under MIN_DEPTH is noise, not the scene."""
+    from team_solution.cabinet import MIN_DEPTH, depth_cloud
+
+    depth = np.full((40, 60), 1000, np.uint16)  # 1 m
+    depth[:10] = 150  # 0.15 m: the gripper at the top of the image
+    frame = {
+        "depth": depth,
+        "depth_scale": 0.001,
+        "intrinsics": {"fx": 50.0, "fy": 50.0, "cx": 30.0, "cy": 20.0},
+        "camera_mount": "static",
+        "extrinsics": np.eye(4).tolist(),
+    }
+    z = depth_cloud(frame, stride=1)[:, 2]
+    assert len(z) > 0 and z.min() > MIN_DEPTH
