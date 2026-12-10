@@ -94,3 +94,19 @@ FINAL_ONLY=1 ...                                          # only the final model
 
 Defaults are the shipped recipe (`FEATURES=rgb EXTRA=d455 EPOCHS=20`). About 7 min per model on
 an RTX 4050 laptop GPU; output in `runs/` (not committed).
+
+## The lock's ring and a live check in the slot
+
+`ring.py` + `ring_model.pt`: from a colour crop around the lock's point, the 14.5 mm key-cylinder
+ring as an ellipse. Its size gives the distance with no depth (`fx * 14.5 mm / diameter`), also
+closer than the D455's minimum range. Held out (32 D405 frames, one session): centre 2.3 px,
+distance about 6 % (90 % within 17 %); about 11 % on harder unseen frames. Use it to confirm the
+distance, not to drive into contact. Not yet tested on D455 frames.
+
+```bash
+python vision/center_detector/live_check.py -n 5   # on the hardware PC, robot still
+```
+
+Prints what was found per frame (pixel, confidence, depth and ring distance, base-frame point) and
+saves each frame with an overlay to `live_check/<time>/`. Needs torch, torchvision and opencv
+(CPU wheels are enough: `pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu`).

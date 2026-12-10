@@ -73,7 +73,7 @@ def deproject(u: np.ndarray, v: np.ndarray, z: np.ndarray, k: dict) -> np.ndarra
 
 def _intrinsics(meta: dict) -> tuple[dict, float]:
     """D455 sweep meta (fx, cx, distortion) or D405 capture meta (color.intrinsics, ppx)."""
-    if "color" in meta:
+    if isinstance(meta.get("color"), dict):  # a live hw.rgbd() frame has the image under "color"
         k = meta["color"]["intrinsics"]
         return (
             {

@@ -80,3 +80,45 @@ def test_lock_is_never_reported_on_the_nut_or_the_reverse():
         part = predict.locate(model, bgr)[own].pixel
         wrong = predict.locate(model, bgr, min_peak=0.0)[other]
         assert wrong is None or np.hypot(*np.subtract(wrong.pixel, part)) > 50
+
+
+@pytest.mark.skipif(not FRAMES.exists(), reason="needs the D405 captures in data/ (team drive)")
+def test_live_check_on_a_cell_style_frame(tmp_path):
+    """live_check end to end on a frame shaped like hw.rgbd(): lock found, ring sized sensibly."""
+    import json
+
+    import cv2
+    import live_check
+    import ring
+
+    base = FRAMES / "handle_day1/20261209T155549_665262Z_043"
+    m = json.loads(Path(f"{base}_meta.json").read_text())
+    ci = m["color"]["intrinsics"]
+    frame = {
+        "color": cv2.cvtColor(cv2.imread(f"{base}_color.png"), cv2.COLOR_BGR2RGB),
+        "depth": cv2.imread(f"{base}_depth.png", cv2.IMREAD_UNCHANGED),
+        "depth_scale": m["depth"]["depth_scale_m_per_unit"],
+        "intrinsics": {
+            "fx": ci["fx"],
+            "fy": ci["fy"],
+            "cx": ci["ppx"],
+            "cy": ci["ppy"],
+            "width": ci["width"],
+            "height": ci["height"],
+            "distortion": ci["coeffs"],
+        },
+        "camera_mount": "wrist",
+        "extrinsics": None,
+        "flange_posture": [0] * 6,
+    }
+
+    class FakeHw:
+        def rgbd(self):
+            return frame
+
+    rep = live_check.check(FakeHw(), predict.load(MODEL), ring.load(), tmp_path)
+    h = rep["handle_center"]
+    assert abs(h["pixel"][0] - 499) < 20 and abs(h["pixel"][1] - 322) < 20
+    assert rep["nut_center"] == "not found"
+    assert 0.5 * h["depth_m"] < h["ring_distance_m"] < 1.5 * h["depth_m"]
+    assert len(list(tmp_path.glob("*_overlay.jpg"))) == 1
