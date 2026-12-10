@@ -13,8 +13,8 @@ Newest first. One line per change that matters to a teammate or the jury.
   meets the edge's plane from the CAD, so no depth is needed: 0.3 mm in the cell, also with the
   knob 2.5 cm off. The knob is a T (the axis through the bar's middle); its sizes are in
   `team_solution/knob.yaml`, for the measured values. The 2FG7, fingers inwards (1–39 mm), grips
-  the bar's sides, turns it 90° about its axis, and pulls the door to 90° without letting go. MoveIt plans the free moves (`make knob-moveit`, ROS node
-  `knob_task`; the image needs OpenCV: `make ros-setup`), with a ceiling under the server's
+  the bar's sides, turns it 90° about its axis, and pulls the door to 90° without letting go.
+  MoveIt plans the free moves (`make knob-moveit`, ROS node `knob_task`; the image needs OpenCV: `make ros-setup`), with a ceiling under the server's
   1.6 m limit. `make knob-plan` checks the contact moves. The cell gets the lock and gripper
   with `--knob`.
 - `make locate LOCATE_ARGS=--planar`: fits the cabinet from a camera close to the door (0.42 m:
