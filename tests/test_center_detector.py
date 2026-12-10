@@ -64,3 +64,19 @@ def test_shipped_model_finds_each_part_and_only_that_part():
     assert on_nut["nut_center"] is not None and on_nut["handle_center"] is None
     x, y = on_handle["handle_center"].pixel
     assert abs(x - 499) < 20 and abs(y - 322) < 20  # the labelled key cylinder (line 25)
+
+
+@pytest.mark.skipif(not FRAMES.exists(), reason="needs the D405 captures in data/ (team drive)")
+def test_lock_is_never_reported_on_the_nut_or_the_reverse():
+    """Even with no confidence threshold, neither output may claim the other part's spot."""
+    import cv2
+
+    model = predict.load(MODEL)
+    for frame, own, other in (
+        ("handle_day1/20261209T155549_665262Z_043_color.png", "handle_center", "nut_center"),
+        ("nut_day1/20261209T160229_734762Z_030_color.png", "nut_center", "handle_center"),
+    ):
+        bgr = cv2.imread(str(FRAMES / frame))
+        part = predict.locate(model, bgr)[own].pixel
+        wrong = predict.locate(model, bgr, min_peak=0.0)[other]
+        assert wrong is None or np.hypot(*np.subtract(wrong.pixel, part)) > 50

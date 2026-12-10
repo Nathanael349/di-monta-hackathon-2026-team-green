@@ -110,7 +110,10 @@ def locate(
     for k, target in enumerate(t.TARGETS):
         iy, ix = np.unravel_index(heat[k].argmax(), heat[k].shape)
         peak = float(heat[k, iy, ix])
-        if peak < (MIN_PEAK[target] if min_peak is None else min_peak):
+        # lock or nut: where this output peaks, the other output must be weaker, else the spot is
+        # the other part (both parts may be in view at once, so compare there, not image-wide)
+        other = max(float(heat[j, iy, ix]) for j in range(len(t.TARGETS)) if j != k)
+        if peak < (MIN_PEAK[target] if min_peak is None else min_peak) or other >= peak:
             out[target] = None
             continue
         u, v = (ix * t.STRIDE - ox) / scale, (iy * t.STRIDE - oy) / scale

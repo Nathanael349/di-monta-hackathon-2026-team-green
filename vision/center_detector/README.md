@@ -30,6 +30,8 @@ Python: `m = predict.load(model_file)`, then `predict.locate(m, bgr, depth_raw, 
 | Nut | our model only | ≥ 0.2 |
 
 Below the threshold the answer is `not found`: **the arm must not act on it**, take another view.
+Our model also answers `not found` where the other part's output is as strong at the same spot,
+so the lock is never reported on the nut, nor the nut on the lock (both may be in one view).
 YOLOE's nut examples also match the key cylinder and bright metal inside the bottle hole, so it
 is not used for the nut. Use the stage too: door closed, look for the handle; door open, the nut.
 
