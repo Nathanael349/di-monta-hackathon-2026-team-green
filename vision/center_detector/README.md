@@ -108,5 +108,9 @@ python vision/center_detector/live_check.py -n 5   # on the hardware PC, robot s
 ```
 
 Prints what was found per frame (pixel, confidence, depth and ring distance, base-frame point) and
-saves each frame with an overlay to `live_check/<time>/`. Needs torch, torchvision and opencv
-(CPU wheels are enough: `pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu`).
+saves each frame with an overlay to `live_check/<time>/`. Needs the `vision` extra:
+
+```bash
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu  # CPU build, ~200 MB
+pip install -e ".[vision]"
+```

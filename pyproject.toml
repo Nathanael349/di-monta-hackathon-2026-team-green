@@ -17,6 +17,13 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "ruff==0.16.1"]
+# vision/center_detector: the handle/nut detector and the lock's ring (run and train).
+# CPU is enough to run; install torch from the CPU index, or pip pulls the ~2.5 GB CUDA build:
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+#   pip install -e ".[vision]"
+vision = ["torch>=2.2", "torchvision>=0.17", "opencv-python-headless>=4.9"]
+# vision/center_detector/yoloe_locate.py only (handle by YOLOE)
+yoloe = ["ultralytics>=8.3"]
 
 [project.scripts]
 team-solution = "team_solution.__main__:main"
