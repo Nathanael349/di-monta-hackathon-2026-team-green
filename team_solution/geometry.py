@@ -25,15 +25,19 @@ def matrix_to_rotvec(r: np.ndarray) -> np.ndarray:
     angle = float(np.arccos(cos))
     if angle < 1e-9:
         return np.zeros(3)
-    if np.pi - angle < 1e-6:
-        axis = np.sqrt(np.maximum((np.diag(r) + 1.0) / 2.0, 0.0))
-        i = int(np.argmax(axis))
-        for j in range(3):
-            if j != i and r[i, j] + r[j, i] < 0:
-                axis[j] = -axis[j]
-        return axis / np.linalg.norm(axis) * angle
-    axis = np.array([r[2, 1] - r[1, 2], r[0, 2] - r[2, 0], r[1, 0] - r[0, 1]])
-    return axis / (2.0 * np.sin(angle)) * angle
+    skew = np.array([r[2, 1] - r[1, 2], r[0, 2] - r[2, 0], r[1, 0] - r[0, 1]])  # 2 sin(angle) a
+    if cos < 0.0:
+        # past 90 deg sin(angle) -> 0: the skew part is noise over a small number (179.96 deg
+        # came out 72 deg). The symmetric part is cos I + (1 - cos) a a^T: the axis from its
+        # largest column, its sign from the skew part
+        aat = ((r + r.T) / 2.0 - cos * np.eye(3)) / (1.0 - cos)
+        i = int(np.argmax(np.diag(aat)))
+        axis = aat[:, i] / np.sqrt(max(aat[i, i], 1e-12))
+        axis /= np.linalg.norm(axis)
+        if axis @ skew < -1e-9:  # at 180 deg either sign is the same turn: largest one +
+            axis = -axis
+        return axis * angle
+    return skew / (2.0 * np.sin(angle)) * angle
 
 
 def posture_to_matrix(posture) -> np.ndarray:

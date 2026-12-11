@@ -482,7 +482,10 @@ def test_the_lock_follows_knob_yaml(tmp_path):
     f.write_text("width_mm: 20\nlength_mm: 60\nthickness_mm: 10\ndisc_height_mm: 30\n"
                  "disc_diameter_mm: 12\n")  # fmt: skip
     model, data = w.build(lock="thandle", gripper="2fg7", knob_file=f)
-    assert np.allclose(2 * model.geom_size[model.geom("knob").id], [0.020, 0.060, 0.010])
+    box = 2 * model.geom_size[model.geom("knob").id]  # the bar less its round edges (10 mm)
+    assert np.allclose(box + [0.010, 0, 0], [0.020, 0.060, 0.010])
+    edge = model.geom_size[model.geom("knob_edge_a").id]
+    assert np.allclose(edge[:2], [0.005, 0.030])  # radius: half the thickness; half the length
     assert np.isclose(2 * model.geom_size[model.geom("knob_disc").id][0], 0.012)
     n = data.body("lock").xmat.reshape(3, 3)[:, 2]
     face = data.geom("knob_disc").xpos + w.THANDLE_DISC_T / 2 * n
@@ -520,7 +523,7 @@ def test_the_camera_finds_the_knobs_white_disc_on_the_doors_plane(shift):
     n, _, up = knob.door_plane(cell)
     truth += 0.0005 * n
     guess = knob.nominal_disc(cell)
-    for dist, view in ((knob.FAR, knob.far_view(cell)), (knob.NEAR, n)):
+    for dist, view in ((knob.FAR, knob.far_view(cell)), (knob.NEAR, knob.far_view(cell))):
         q = _solve(knob.look_pose(guess, view, up, dist, w.hand_eye()), knob.GRIP_SEED, "look")
         frame = _knob_frame(model, data, q)
         got = knob.look(frame, cell, guess)
@@ -535,16 +538,21 @@ def test_the_camera_finds_the_knobs_white_disc_on_the_doors_plane(shift):
         assert img.shape == frame["color"].shape and not np.shares_memory(img, frame["color"])
         guess = got.disc
     none, why = knob.detect(frame, cell, guess + 0.2 * up)  # searched 20 cm off: nothing
-    assert none is None and "no white disc" in why
+    assert none is None and "no bright disc" in why
     assert knob.annotate(frame, cell, guess + 0.2 * up, none, why).shape == frame["color"].shape
 
 
 def test_the_2fg7_grips_the_bar_only_when_it_is_between_its_fingers():
     """The fingers (mounted inwards) stop on the bar's sides and hold the knob, which then turns
-    with them; 12 mm to one side, they close on nothing (1 mm)."""
+    with them; 12 mm to one side, they close on nothing (33 mm: the server's reading, as on the
+    cell, where it adds 33.9 to the real gap)."""
+    from mujoco_cell.knob_demo import AS_FOUND
     from team_solution import knob
+    from team_solution.door import cabinet_offset
 
-    model, data = w.build(lock="thandle", gripper="2fg7")
+    # the cabinet where it stood on 10.12.: there the gripper goes in straight along the knob's
+    # axis (at the CAD's it slides up from below, and 12 mm off, a finger runs into the bar)
+    model, data = w.build(lock="thandle", gripper="2fg7", cabinet=w.cabinet_offset(*AS_FOUND))
     hw = MujocoHardware(model, data)
     hw.rate = 6.0
     stop = threading.Event()
@@ -552,30 +560,98 @@ def test_the_2fg7_grips_the_bar_only_when_it_is_between_its_fingers():
     loop.start()
     hw.running.wait(5)
     try:
-        c = knob.DoorCell.load()
+        ref = knob.DoorCell.load()
+        c = ref.moved(cabinet_offset(ref, *AS_FOUND))
         n, _, up = knob.door_plane(c)
         off = knob.plan(c, knob.nominal_disc(c) + 0.012 * np.cross(up, n), up)
+        assert off.how == "along its axis"
         hw.move_joints(off.pre, speed=1.0)
         hw.move_path(off.approach, speed=0.5)
         g = hw.gripper("close")
-        assert g["width_mm"] == 1 and not g["grip_detected"] and not hw.door()["held"]
+        assert g["width_mm"] == 33 and not g["grip_detected"] and not hw.door()["held"]
         hw.gripper("open")
         hw.move_path(off.approach[::-1][1:] + [off.pre], speed=0.5)
         p = knob.plan(c, knob.nominal_disc(c), up)
         hw.move_path(p.approach, speed=0.5)  # pre -> the grip, from beside it: 12 mm over
         g = hw.gripper("close", force_n=knob.GRIP_FORCE)
-        assert abs(g["width_mm"] - knob.grip_mm()) < 0.5 and g["grip_detected"]
+        assert abs(g["width_mm"] - knob.reading_mm()) < 0.5 and g["grip_detected"]
+        assert abs(g["width_mm"] - 55.7) < knob.GRIP_TOL_MM  # what the robot read on 10.12.
         assert hw.door()["held"]
-        hw.move_path(p.turn, speed=0.3)
+        hw.move_path(p.turn[:9], speed=0.3)  # 9 deg clockwise: open (the robot's 9.4)
         time.sleep(0.3)
         door = hw.door()
-        assert abs(door["knob_deg"] - 90) < 1 and not door["locked"]
+        assert abs(door["knob_deg"] + 9) < 1 and not door["locked"]
         hw.gripper("open")
         time.sleep(0.5)
-        assert not hw.door()["held"] and hw.door()["knob_deg"] < 85  # its spring turns it back
+        assert not hw.door()["held"] and hw.door()["knob_deg"] > -8  # its spring turns it back
     finally:
         stop.set()
         loop.join(5)
+
+
+def test_the_hinge_fit_finds_where_the_hinge_is_from_the_radial_force():
+    """The door held on an arc about a hinge 8 mm off: the radial force the door's give makes,
+    chunk by chunk, moves the hinge to within a millimetre, and the knob stays near the door's
+    arc all the way (near shut only the error across the door shows: it is the one that counts
+    there)."""
+    from team_solution import knob
+
+    cell = knob.DoorCell.load()
+    k = 15e3  # N/m
+    fit = knob.HingeFit(cell, knob.nominal_disc(cell))
+    fit.stiffness = k
+    true = fit.basis @ np.array([0.003, -0.0075])  # m, square to the axis
+    a, off, fixed = 0.0, [], []
+    while a < 90:
+        a += 2.0 if a == 0 else 5.0
+        u0, u = fit.radial(a)
+        off_arc = (u - u0) @ (fit.offset() - true)  # the planned arc this far outside the door's
+        off.append(abs(off_arc))
+        fixed.append(abs((u - u0) @ -true))  # about the ICP hinge, not refitted
+        fit.add(a, -k * off_arc * u)  # the door pushes the knob back onto its arc
+    assert np.linalg.norm(fit.offset() - true) < 0.001
+    assert max(fixed) > 0.005 and max(off[2:]) < 0.0015  # 5+ mm off the arc without: 1.5 with
+    with pytest.raises(knob.DoorError, match="hinge"):  # 4 cm: not ICP's error, a wrong pose
+        far = knob.HingeFit(cell, knob.nominal_disc(cell))
+        far.stiffness = k
+        for a in (10.0, 20.0, 30.0):
+            u0, u = far.radial(a)
+            far.add(a, -k * ((u - u0) @ (far.offset() - far.basis @ [0.04, 0.0])) * u)
+
+
+def test_the_knob_task_copes_with_the_localisations_error():
+    """The cabinet where it stood on 10.12., the task told it 5 mm and 10 mm off and turned 1
+    deg (ICP's error): the fingers find the knob's depth by touch, the probe the door's give, and
+    the force moves the hinge to where it is: the door comes open without a force stop."""
+    from mujoco_cell.knob_demo import AS_FOUND, run_case
+    from mujoco_cell.knob_sweep import hinge_off
+
+    told = [-0.005, 0.010, 1.0]
+    out = run_case(AS_FOUND, told, rate=6.0, port=0, open_deg=30.0)
+    assert "error" not in out, out.get("error")
+    assert out["open_deg"] == 30.0 and out["way_in"] == "along its axis"
+    assert abs(out["grip_mm"] - 55.9) < 1.5
+    assert 3 < out["touch_mm"] < 10  # 5 mm shallower than the plane: felt
+    assert abs(out["stiffness_n_mm"] - w.DOOR_PLAY_STIFF / 1000) < 3
+    want = -np.asarray(hinge_off(told)) / 1000  # the correction: back to the true hinge
+    assert np.linalg.norm(np.asarray(out["hinge_mm"]) / 1000 - want) < 0.004
+    assert max(out["force_peaks"]) < 40
+
+
+@pytest.mark.parametrize("eye", [-0.017, 0.007], ids=["real-17mm", "7mm"])
+def test_the_grip_finds_the_knob_the_looks_put_off_sideways(eye):
+    """The camera's pose reported off sideways (REAL 10.12.: the vision 17 mm off): an open
+    finger lands on the bar's front, the way in is tried beside it, the closed fingers touch the
+    disc, and the grip, read off-centre (the gap wider than the bar), moves over by half the
+    excess, towards the side the force pushes: it holds the knob centred, and the door opens."""
+    from mujoco_cell.knob_demo import AS_FOUND, run_case
+
+    out = run_case(AS_FOUND, None, rate=6.0, port=0, open_deg=10.0, eye=eye)
+    assert "error" not in out, out.get("error")
+    assert out["open_deg"] == 10.0 and out["way_in"] == "along its axis"
+    assert abs(out["grip_mm"] - 55.9) < 1.5
+    assert abs(out["grip_shift_mm"] + 1000 * eye) < 1.5  # back to where the knob is
+    assert abs(out["touch_mm"]) < 2
 
 
 def test_the_knob_plan_keeps_clear_of_the_cell_and_of_itself():
@@ -620,7 +696,11 @@ def test_knob_task_sees_grips_turns_and_pulls_the_door_open_holding_the_knob(shi
         loop.join(5)
     assert [g[0] for g in grips] == ["open", "close", "open"]
     assert grips[2][2] and grips[2][1] > knob.MAX_OPEN - 0.5  # held to the end, let go there
-    assert abs(out["grip_mm"] - knob.grip_mm()) < knob.GRIP_TOL_MM
+    assert abs(out["grip_mm"] - knob.reading_mm()) < knob.GRIP_TOL_MM  # 55.7, as on the robot
+    # the flange's turn: to the end stop (-10) and the grip's give there, eased off 1.5
+    assert -12.5 < out["turned_deg"] < -8.0
+    assert abs(out["stiffness_n_mm"] - w.DOOR_PLAY_STIFF / 1000) < 3  # the probe: the door's give
+    assert np.linalg.norm(out["hinge_mm"]) < 3  # the hinge where the CAD has it: barely moved
     assert out["open_deg"] == knob.MAX_OPEN
     assert np.linalg.norm(np.subtract(out["near"], truth)) < 1e-3
     door = hw.door()

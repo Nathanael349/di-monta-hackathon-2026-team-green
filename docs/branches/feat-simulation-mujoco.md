@@ -6,8 +6,14 @@ simulated cell (`http://localhost:8081`) and the robot (`http://localhost:8080`,
 In detail: `docs/mujoco.md` (cell, door task, knob task) and `docs/ros_docker.md` (MoveIt).
 History: `git log main..feat/simulation-mujoco`, `CHANGELOG.md` (Unreleased).
 
-Last updated: 2026-12-10, at commit `602e6e2` (all pushed; merged to main by the user through
-GitLab MRs).
+Last updated: 2026-12-10, after the robot slot of 10.12. The knob task and the sim now follow
+that slot's measurements (`data(1).zip` → `data/session_20261210/`: `SESSION_SUMMARY.md`,
+`KNOB_GRASP.md`). The user merges to main through GitLab MRs.
+
+**On the real cell, 10.12.:** hand-eye 0.79 px. The knob was found with OpenCV (`knob.detect`),
+gripped, and turned 9.4° clockwise, which unlocked it. The door was opened to 80.7° holding the
+knob, and the grip slipped from 70°. That ran as scratchpad scripts on top of this branch's
+`knob.py`, not the task itself.
 
 ## The goal
 
@@ -18,10 +24,11 @@ Open the cabinet's door. There are two ways, both in the branch:
    its CAD on the D455's depth (`cabinet.py`, `locate.py`).
 2. **Knob task, 2FG7** (`team_solution/knob.py`, current work): this follows the document
    "Plane-Constrained Monocular Grasping of a T-Handle Cabinet Lock". The real cabinet has a
-   T-handle lock, a black bar with a white disc on it. Steps:
+   T-handle lock: a black bar with the lock's silver key cylinder (the "disc") on it. Steps:
    - The wrist camera finds the disc with OpenCV.
    - The pixel's ray meets the door edge's plane from the CAD.
-   - The 2FG7 grips the bar, turns it 90°, and pulls the door to 90° without letting go.
+   - The 2FG7 grips the bar square and turns it clockwise to its end stop (~10°).
+   - It pulls the door to 90° without letting go.
    - MoveIt plans the free moves.
 
 ## Map
@@ -34,26 +41,58 @@ Open the cabinet's door. There are two ways, both in the branch:
 | `mujoco_cell/knob_plan.py` | `make knob-plan`: clearance of every knob-task move against the cell and the arm |
 | `mujoco_cell/door_plan.py`, `door_demo.py`, `door_cell.py` | the same for the suction door task; `Clearance` checker |
 | `team_solution/knob.py` | the knob task: detection (`find_disc`, `find_bar`, `look`, `detect`, `annotate`), plan, `open_by_knob`, CLI |
-| `team_solution/knob.yaml` | **the knob's measured sizes**: bar width/length/thickness, disc height above the edge, disc diameter. Read by the task and the cell |
+| `team_solution/knob.yaml` | **the measured numbers**: bar width/length/thickness, disc height above the edge, disc diameter, the 2FG7's tips (160 mm) and reading offset (33.9 mm). Read by the task and the cell |
 | `team_solution/door.py`, `door_cell.json` | door task (suction); the CAD's poses for both tasks |
 | `team_solution/cabinet.py`, `locate.py`, `intake.py`, `sweep.py` | ICP localisation, `make locate` (`--planar`, `--intake`), `make collect` / `sweep` |
 | `team_solution/scene.py`, `viz.py` | collision scene for MoveIt; Rerun 3D view (`--viz web`) |
 | `ros2_ws/src/team_green_ros/` | MoveIt in Docker: `moveit_planner.py` (scene, tool, extras, ceiling 1.58 m), `door_task.py`, `knob_task.py` (+ RViz topics), `config/plan.rviz` |
-| `tests/test_mujoco_cell.py`, `tests/test_solution.py` | the cell, both tasks end to end, detector on synthetic images |
+| `tests/test_mujoco_cell.py`, `tests/test_solution.py` | the cell, both tasks end to end, the detector on synthetic images and on the robot's real frames (`tests/data/knob_real/`) |
 
 ## Running it
 
 ```bash
 make mujoco-knob                                   # cell + knob task in one window
+make mujoco-knob MUJOCO_ARGS="--as-found"         # the cabinet where it stood on 10.12.
 make mujoco-knob MUJOCO_ARGS="--knob 0.02 -0.015"  # knob moved off the CAD: the camera finds it
 make knob-plan                                     # clearances of every move
 # with MoveIt and the detection in RViz (three terminals):
-make mujoco-knob-cell MUJOCO_ARGS="--knob 0.02 -0.015"
+make mujoco-knob-cell MUJOCO_ARGS="--cabinet 0.0868 0.0083 1.91"
 make ros-mujoco
-make knob-moveit URL=http://localhost:8081
+make knob-moveit URL=http://localhost:8081 KNOB_ARGS="--cabinet 0.0868 0.0083 1.91"
 # the robot, OUR SLOT ONLY, someone at the e-stop:
 make knob URL=http://localhost:8080 KNOB_ARGS="--confirm --scale 0.1"
 ```
+
+### Continuing on the hardware PC (next slot)
+
+The sideways search and centring, the touch, the probe and the hinge fit have run only in the
+sim so far. On the hardware PC:
+
+1. `git fetch && git checkout feat/simulation-mujoco && git pull`. Don't run `make update-hw`
+   unless the organisers ask: it overwrites `hw_client.py` and `sim_hw.py`. Run `make check`.
+   No credentials on that PC: pull over HTTPS, and type the token in when asked.
+2. Localise the cabinet (ICP) as usual and note `DX DY YAW` for `--cabinet`.
+3. Run the first try at 10 %, step by step, with someone at the e-stop, and keep the log:
+   ```bash
+   make knob URL=http://localhost:8080 KNOB_ARGS="--confirm --scale 0.1 --open-deg 20 --cabinet DX DY YAW" 2>&1 | tee knob_10pct.log
+   ```
+4. Watch for these, in order:
+   - **The open touch.** "the fingers open met something … deep" means a finger landed on
+     the bar's front: is the force stop gentle (`TOUCH_FORCE` 12 N, peak < ~35 N)? Or
+     "nothing in their way": the bar is between the fingers.
+   - **The closed touch.** `touch_mm` is the depth from the plane; expect a few mm.
+   - **The grip.** "gripped X mm off-centre (… read …): ±1, by the force ±N N". Check that the
+     real 2FG7 stops both fingers off-centre: the reading should be about 55.9 + 2·offset, and
+     the side force over 10 N. If the force is under 10 N, it falls back to comparing the
+     readings. `grip_shift_mm` at the end is how far the look was off (10.12.: ~17 mm).
+   - **The turn and the door:** `stiffness_n_mm`, `radial_n`, `hinge_mm`, `force_peaks`.
+5. If it all holds: `--open-deg 90` at 10 %, then `--scale 0.5`, then 1.
+6. Bring the logs back (not as `*.zip` in the repo root), and put the measured numbers in
+   `knob.yaml` / the constants: the face → edge gap (`EDGE_DEEPER` assumes ~20 mm),
+   `TOUCH_FORCE`, `SIDE_FORCE` and `TURN_TORQUE`.
+
+Rehearse it in the sim first: `make mujoco-knob MUJOCO_ARGS="--as-found --eye -0.017"` (the
+robot's 17 mm sideways error).
 
 RViz (`plan.rviz`) shows three things:
 - `/knob/detection`: each look the task acts on, annotated.
@@ -77,60 +116,154 @@ RViz (`plan.rviz`) shows three things:
   In the cell, the knob is found within 0.3 mm, also when moved 25 mm.
 - **Lock geometry.** The lock is on the door's lock-side edge, where the CAD has its knob: axis
   point (door frame) `[0.605, 1.245, 0.0375]`, axis square to the edge (`LOCK_ROT`). It is a
-  **T**: the axis goes through the bar's middle, with the white disc on the axis. The user asked
-  for the T, and for the side edge rather than the door's hole.
-- **Grip: sideways.** The fingers close across the bar's 16 mm width. This needs the 2FG7
-  **fingers mounted inwards** (external grip 1–39 mm). The cell's real 2FG7 has them outwards
-  (33–71 mm). The sim simulates them inwards (`world.TWOFG_RANGE_MM`; `server._fingers_inwards`
-  swaps `sim_hw`'s range under a lock). On the robot, the organisers must flip the fingers and
-  change the server's gripper range.
-- **Reach.** Square to the edge is out of the UR20's reach, so:
-  - the far look (45 cm) is slanted 30° towards the robot (`FAR_SLANT`);
-  - the near look is at 22 cm, square;
-  - the gripper comes in turned `APPROACH` = 10° about the bar's length. Under 8°, the arm
-    flips during the pull. Tilting about the closing axis doesn't reach.
+  **T**: the axis goes through the bar's middle, with the disc on the axis. The user asked for
+  the T, and for the side edge rather than the door's hole. Real look: black bar (rounded long
+  edges) on a black plate, silver key cylinder.
+- **Grip: sideways, across the 22 mm bar.** The real 2FG7 has its fingers **inwards** (an earlier
+  belief that they were outwards was wrong). But the server is configured for outwards, so it
+  reports the gap **+ 33.9 mm** (`gripper_reading_offset_mm`). The sim does the same (no range
+  swapping any more). Fingertips are 160 mm from the flange (`gripper_tips_mm`;
+  `TCP_Z` = 0.154). The finger direction in `tool_pose` is right: the slot's own script had
+  turned it 90°, and wrist 3 +90° undid that.
+- **Reach and arm shape.** The far look is slanted 30° (`far_view`, 45 cm): square is out of
+  reach there. The near look is **square** at 18 cm (`near_look`, `NEAR_SQUARE`); 22 cm was out
+  of the robot's reach. Where 18 cm is out of reach too, it is slanted at 30 cm. The gripper
+  holds the knob **square**: `APPROACH` = 2° (was 10°). Not 0°, because exactly square the swing
+  takes J5 through 0 and the forearm comes 1.1 cm from wrist 2 at 80° (2° keeps 1.8 cm). It goes
+  in straight along the axis; at the CAD cabinet that is beyond full stretch, so it slides onto
+  the bar from 15 cm below (`SLIDE`, `Plan.how`). At the as-found cabinet everything is straight.
+  With the rounded edges, `grip_mm()` = (W − D)·cos θ + D ≈ 22 mm (robot: 21.8). The server
+  reads `reading_mm()` ≈ 55.9, tolerance ±1.5. The fingertips stop `GRIP_SHORT` = 1.5 mm short
+  of the bar's back (5 mm left only 3 mm of pad on the bar square: the sim's least). The seeds
+  are the robot's own joints: `GRIP_SEED` (real grip) and `FAR_SEED` (real far look). Without
+  MoveIt the arm turns joint 4 at home first (`wrist_first`).
+- **Depth by touch** (`touch`). The square look can't see the knob's depth and the D455 has
+  none at 18 cm: it came from ICP's plane, and 5 mm off the fingers closed on nothing. Going in
+  along the axis, the closed fingers feel the key cylinder's face (slow, stop at 12 N, back off
+  in 0.25 mm steps until under 4 N), then out, open, grip at that depth. Not when sliding up from
+  below (the CAD cabinet position): there the depth is the plane's.
+- **Sideways by touch, centred by the gap** (`grasp`, `in_reach`). On 10.12. the looks were
+  17 mm off across the bar. The steps:
+  1. The fingers go in **open** first (37 mm against the 22 mm bar: ±7.5 mm caught). If a finger
+     lands on the bar's front, the arm backs out and tries again ±15 mm, then ±30 mm beside.
+     With the knob nearer than the plane, the open fingers meet the door's edge instead
+     (~20 mm deeper). A block more than 10 mm deeper than another one is that edge, so that
+     position is the centred one (`EDGE_DEEPER`). A depth limit can't tell them apart within
+     ICP's ±10 mm.
+  2. Once nothing is in the way, the **closed** touch takes the depth. It comes second because
+     more than ~13 mm off, the 16 mm closed fingers hit the bar's rounded edge: a wrong depth,
+     and in the sim the push turned the knob past unlock.
+  3. In: fast to 5 mm short of the face, then slow, stopped at 15 N (was 82 N at full speed).
+  4. Close. The 2FG7's fingers are coupled, so off-centre by e it reads bar + 2|e|, and the force
+     on the tool points to the bar's side. If the reading is > 1.5 mm too wide: open, move over
+     by half the excess towards the force (> 10 N), and close again (up to 3 times).
+  5. The grip's position sets the turn's axis.
 
-  At 10°, the fingers meet the bar's corners. The expected width is
-  `grip_mm()` = W·cos θ + D·sin θ = 17.8 mm, tolerance ±1.5 mm. The sim measures 18.5 mm.
-- **Turn and pull.** The task turns the knob 90° (`TURN`); the sim's latch releases at 60°. It
-  then pulls the door to 90° (`MAX_OPEN`) in chunks, holding the knob all the way ("don't leave
-  it midway"). It lets go only at the end, backs out 12 cm along the tool axis, and goes home.
-- **MoveIt** plans the free moves:
-  - home;
-  - both looks;
-  - in front of the knob (`pre`, 8 cm);
-  - home with the door open.
-
-  Its scene has the door without the CAD's rocker, the lock box, and the 2FG7 + D455 on tool0.
-  It also has a ceiling at 1.58 m, because the server's workspace limit is z ≤ 1.6 m and MoveIt
-  once planned to 1.601 m. The contact moves (in, turn, pull, out) are the task's own lines and
-  arcs, checked by `make knob-plan`:
-  - cell ≥ 1.5 cm;
-  - fingertips ≥ 1 cm off the door (measured 1.1 cm);
-  - arm self ≥ 1.1 cm.
-- **Sim physics.** The grip is a MuJoCo weld (`eq "grip"`) made only if the bar is really
-  between the fingers: across the closing direction within 15°, inside both pads, ≥ 4 mm of each
-  pad on it. Knob armature 0.01 and spring 0.3 make the held knob track within 0.15°.
-- **ROS image** needs `python3-opencv` (in `docker/ros2.Dockerfile`; `make ros-setup` rebuilds
-  it). The venv has `opencv-python-headless`.
+  Where there is no plan at all for the look's position, the search starts at the nearest
+  offset that has one. Where only the slide from below reaches, that is used, with no search
+  (the CAD's cabinet position needs it). The torque at the touch was tried as a side hint and dropped: a 6 mm lever
+  gives ~0.1 N·m (0.04 measured in the sim, wrong sign), below what the UR measures well.
+- **Turn.** It turns clockwise only (`TURN` = −15° max, about `n`). One continuous path at
+  0.05 rad/s, watched; it stops at the end stop, then eases off 1.5°. Held square, the end stop
+  is torque about the knob's axis, not force. Only the component about `n` (the latch pop gives
+  ~3.7 N·m across it), and its rise above the **trend** fitted over the turn's 1–4° (`EndStop`):
+  turning about an axis 1° off (ICP's yaw) adds ~1 N·m per degree in the rigid sim, which a fixed
+  limit took for the end stop. Stops 1.5 N·m above the line (`TURN_TORQUE`, a guess: check on
+  the robot), on a 50 N force rise, or 4.5 N·m before the line is known. Under 7° turned, it
+  stops. Sim: it unlocks at −8°, the end stop is −10°, counter-clockwise is blocked at +0.5°;
+  the task turns ~9.0–10°.
+- **Door.** It opens in 5° chunks (`CHUNK_DEG`; the first 2°), each planned from the current
+  joints (`arc`): waypoints every 0.25°, refined until no joint moves > 1° between two (near 45°
+  the wrist passes its singularity: J5 ≈ 1–2.5°, 135 waypoints, ~54 s; J4/J6 half a turn by 80°,
+  as on the robot). The door's angle is measured from the flange's turn about the hinge since the
+  grip (`door_deg`). Each move is `_watched`: a 70 N force change (changes only: the estimate
+  drifts with payload 0), a safety status other than NORMAL, a failed motion. It is done only
+  once the server was seen busy with it or the arm is at its end: the server checks a long path
+  first (seconds) and `/api/motion` meanwhile still says the last move "arrived" (taken for done,
+  the next chunk went from the wrong place: 115 N, grip lost; maybe 10.12.'s "not_started" too).
+  After each chunk the grip is checked: −1 mm read means slipping, so it squeezes once with 80 N;
+  lost means let go, back out, stop.
+- **Hinge from the force** (`HingeFit`, `probe`). After the first 2° the knob is moved ±0.2 mm
+  along u (hinge → knob; doubled to ±2 mm until 8 N) to measure the door's stiffness. After each
+  chunk, the radial force change since shut over that stiffness = how far off the door's arc the
+  knob was (`g·d`, g = u(a) − u₀); a least-squares fit over all chunks, held to ICP's hinge
+  (σ 10 mm vs force σ 5 N), moves the hinge for the next chunk. A force stop while opening is
+  one more measurement: refit and go on (3 in a row at most). > 3 cm from ICP: stop. Near shut
+  only the error across the door shows (and only it matters there); the rest by ~30°.
+- **ICP error tolerance** (`make knob-sweep`, sim, the cabinet as on 10.12., the task told it
+  off; see docs/mujoco.md for the table): with the correction, ±1 cm in x or y and ±1° yaw open
+  to 90°; without, 1 cm fails (force stop at 45–55°). ±2° yaw fails at the turn in the rigid sim
+  (the torque about a 2° wrong axis grows faster than linear). Real tolerance depends on the
+  grip's real compliance.
+- **Force through the swing** (sim, as-found, largest per chunk): 10° approach with 0.5°/2°
+  waypoints 23 N mean, 36 max; 2° with 0.5°/2° 20/34; 2° with 0.25°/1° 6/13 (used); 0.1°/0.5°
+  4/13. The joint-linear path between waypoints, not the tilt, is most of it. On the robot,
+  hinge/axis position errors and the payload drift will add to it.
+- **MoveIt** plans the free moves: home, both looks, in front of the knob (`pre`, 8 cm), home
+  with the door open. Its scene has the door without the CAD's rocker, the lock box, the 2FG7 +
+  D455 on tool0 (tips 160 mm), and a ceiling at 1.58 m (the server's limit is 1.6 m). The
+  contact moves are checked by `make knob-plan`: cell ≥ 1.5 cm, fingertips ≥ 1 cm off the door
+  (measured 1.5 cm), arm self ≥ 1.5 cm (1.8 cm at least).
+- **Sim physics.** The grip is a MuJoCo weld (`eq "grip"`), made only if the bar is really
+  between the fingers and centred within 1 mm (`TWOFG_CENTRED`). Further off, the reading is the
+  bar + 2|e|, nothing is welded, and `tcp_force` adds the grip force towards the bar.
+  `eye_error` puts a hand-eye error into the reported extrinsics (`--eye`: the looks off
+  sideways); while it holds, the fingers' own contacts are off (they fought the weld:
+  40–58 N). The sim reports `tcp_force` (weld + tool contacts, base frame, on the tool: the
+  weld's sign was the knob's until the probe showed it). The door gives 15 N/mm square to its
+  hinge (`DOOR_PLAY_STIFF`, a guess: rigid, 0.1 mm off its arc pulled 80 N). Mid-phase is off in
+  the 2FG7 cell: `set_fingers` moves geoms outside their compiled boxes, and closed fingers went
+  through the knob. The key cylinder is solid (the touch meets it). A knob "wobble" (spring
+  hinges across its axis) was tried and dropped: it lost the grip at the wrist singularity. The grip
+  slips when the pull along the fingers exceeds 2 × `TWOFG_PAD_MU` (1.0, a guess) × the grip
+  force: the weld goes, grip_detected is False and the reading drops 1.5 mm. The kinematic arm is
+  moved smoothly through each frame at its velocity: jumping once a frame at rate 6 jolted the
+  held knob and made it slip.
+- **Camera.** The hand-eye of 10.12. is `world.T_FLANGE_CAM` and
+  `cabinet.CALIBRATED_T_FLANGE_CAM` (the 8.12. one was 7.8° off). `door_cell.json` was
+  regenerated for the D455's new mount.
+- **Sideways sweep** (`knob_sweep --eye`, 0 to ±22 mm): 10/11 open to 90°, gripped within
+  0.1 mm, chunk peaks 12–19 N. At +22, only the slide from below reaches the look's knob, and
+  that way has no search: it stops at 36 N. ICP grid with the correction, rerun with it: 13/17 as before
+  (yaw ±2° is still the limit).
+- **Numbers in the cell** (as-found cabinet, no MoveIt, no error): touch 0.0 mm, read 55.9 mm,
+  turned ~9.3°, stiffness 14.8 N/mm, hinge moved < 1 mm, door to 90.0°, 9–25 N per chunk (the
+  robot: 11–54 N). With MoveIt not rerun since the touch and the hinge fit.
+- **ROS image** needs `python3-opencv` (`docker/ros2.Dockerfile`; `make ros-setup`).
 
 ## Open items / before the robot
 
-- **Measure the real knob** and put the values in `team_solution/knob.yaml`, mainly
-  `width_mm` and `disc_height_mm`. Building the cell fails if the sizes leave no room for the
-  stem.
-- Get the organisers to mount the 2FG7 **fingers inwards** and set the server's range to match.
-  Until then the sideways grip can't run on the robot.
-- Still guesses, to measure:
-  - the turn direction and angle (`TURN`);
-  - the grip force (`GRIP_FORCE` 60 N);
-  - the finger length and width (`TWOFG_*`, `TCP_Z` 0.138).
-- The detector is tuned on rendered images. Record D455 frames of the real knob at 45 and 22 cm
-  and test on them before trusting it.
-- The live RViz view adds two `rgbd` requests a second on the server. Use `--live-hz 0` in the
-  slot if that matters.
-- Possible next step: show the detection in the Rerun web view too (`--viz web` exists for
-  locate / door).
+- **Measure** and put in `knob.yaml`:
+  - the bar's thickness (8 mm is derived from the grip reading) and length (55, a guess);
+  - `disc_height_mm` (24, a guess): it sets the distance along the camera's ray.
+- **The 17 mm sideways error** of the vision on the robot (base −y, even after the depth
+  correction): the hand-eye or the D455's depth? The grip now finds the knob by touch (rehearsed
+  with `--eye`), but measure where the knob really is on the door anyway.
+- **On the robot, untried: the sideways search and centring.** At 10 %:
+  - Check that the real 2FG7 stops both fingers when one meets the bar off-centre (assumed,
+    from 10.12.'s 53.2 mm read and 25 N sideways). Its reading then gives the offset.
+  - Check that an open finger landing on the bar's front stops at `TOUCH_FORCE` (12 N) with no
+    harm.
+  - Log `grip_shift_mm` and `grip_mm` from the task's output.
+- **Grip slip past ~70°** (real, with 40 N). The task now grips with 60 N and squeezes with 80
+  once. If it still slips: let go at ~60° and push the door the rest with the gripper's side.
+  That is not built.
+- Ask the organisers to set the payload (~1.3 kg) and, if they will, the 2FG7's range for
+  fingers inwards. Then set `gripper_reading_offset_mm: 0`.
+- The real run's scripts (`data/session_20261210/scripts/`) had working pieces now in the task:
+  `door_open_adaptive.py`, `knob_turn_cw.py`.
+- The live RViz view adds two `rgbd` requests a second on the server: `--live-hz 0` in the slot
+  if that matters.
+- The pads' friction and the lock's unlock angle in the sim are guesses.
+- **On the robot, untried:** the touch (start at 10 %: the closed fingers push the knob at
+  up to 12 N; `TOUCH_FORCE` against the real noise, ~1–4 N at rest), the probe (±0.2–2 mm while
+  holding the door) and the hinge correction. Log `radial_n`, `stiffness_n_mm`, `hinge_mm`,
+  `touch_mm` from the task's output. With `payload_kg` 0 the force drifts ~30 N in slow moves:
+  that goes straight into the hinge fit (`FORCE_SIGMA` 5 N assumes less): set the payload.
+- **Square on the robot, untried:** the 18 cm square near look, the 2° approach and the slide
+  from below (only used where straight-in is out of reach) at 10 %, then 50 %. `TURN_TORQUE`
+  (1.5 N·m about the axis) is a sim value: log the torque about `n` in the turn and set it.
+  The door's 0.25° waypoints make ~4x more points than before: check the server takes them.
 
 ## The suction door task (earlier on this branch)
 

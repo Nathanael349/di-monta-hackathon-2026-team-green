@@ -19,7 +19,6 @@ of its knob is pushed in. ``state()["door"]`` is the simulated truth.
 from __future__ import annotations
 
 import argparse
-import contextlib
 import io
 import json
 import queue
@@ -31,12 +30,14 @@ import mujoco
 import numpy as np
 
 from mujoco_cell import world as w
-from team_solution import sim_hw
 from team_solution.geometry import fk
 from team_solution.hw_client import HardwareError
 from team_solution.sim_hw import SimHardware, _dist, _duration, _refuse
 
 PORT = 8081
+# mm: the bar this near the fingers' centre is gripped (both pads on it); further, one finger
+# meets it first and both stop (the 2FG7's fingers move together): pressed, not held
+TWOFG_CENTRED = 1.0  # mm: closer, the fingers centre the bar (assumed: the arm gives a little)
 FPS = 60
 
 
@@ -53,7 +54,7 @@ class MujocoHardware(SimHardware):
             "close_value": True,
             "settle_s": 0.3,
         }
-        if self.twofg:  # as on the cell (SimHardware's), the fingers inwards (world.TWOFG_*)
+        if self.twofg:  # as on the cell: SimHardware's 2FG7, its readings offset (world.TWOFG_*)
             gripper = {**gripper, "type": "twofg", "force_default": 40, "force_max": 80,
                        "speed_default": 50, "settle_s": 0.5}  # fmt: skip
         config = {
@@ -65,8 +66,6 @@ class MujocoHardware(SimHardware):
             },  # fmt: skip
         }
         super().__init__(config=config, points=points, realtime=False)
-        if self.twofg:
-            self.gripper_width_mm = w.TWOFG_RANGE_MM[1]  # open
         self.model, self.data = model, data
         self.arm = w.arm_qpos_index(model)
         self.arm_dof = [int(model.joint(n).dofadr[0]) for n in w.ARM_JOINTS]
@@ -82,6 +81,11 @@ class MujocoHardware(SimHardware):
         self.vacuum = False
         self.depth_noise = depth_noise  # m at 1 m, growing with the distance squared (D455-like)
         self._rng = np.random.default_rng()
+        # the hand-eye the server reports, off from the camera's true mount by this (camera
+        # frame): the robot's vision was 17 mm off sideways on 10.12., cause unknown. The image
+        # is rendered from the true mount
+        self.eye_error = np.eye(4)
+        self.squeeze = np.zeros(3)  # N, on the tool: a finger pressing the bar off-centre
         self.data.qpos[self.arm] = self.q
         mujoco.mj_forward(model, data)
 
@@ -123,7 +127,67 @@ class MujocoHardware(SimHardware):
         s = super().state()
         s["backend"], s["busy"] = "mujoco", self._motion is not None
         s["door"] = self.door()
+        s["tcp_force"] = self.tcp_force()
         return s
+
+    def tcp_force(self) -> list[float]:
+        """As the robot's ``tcp_force``: the force and torque (N, N m; base frame) the world puts
+        on the tool: the held knob and the tool's contacts. The robot's own estimate also
+        drifts some 30 N in slow moves (``payload_kg`` 0): watch changes, not values."""
+        m, d = self.model, self.data
+        f = np.zeros(6)
+        with self.lock:
+            if self.twofg and d.eq_active[m.equality("grip").id]:
+                f += self._weld_wrench()
+            tool = m.body("tool0").id
+            flange = d.body("tool0").xpos
+            c6 = np.zeros(6)
+            for i in range(d.ncon):
+                c = d.contact[i]
+                b1, b2 = m.geom_bodyid[c.geom1], m.geom_bodyid[c.geom2]
+                if tool not in (b1, b2):
+                    continue
+                mujoco.mj_contactForce(m, d, i, c6)
+                fw = c.frame.reshape(3, 3).T @ c6[:3]  # on geom2, world frame
+                fw = fw if b2 == tool else -fw
+                f[:3] += fw
+                f[3:] += np.cross(c.pos - flange, fw)  # about the flange, as the weld's
+            if self.twofg and np.any(self.squeeze):
+                f[:3] += self.squeeze
+                f[3:] += np.cross(d.site("tcp").xpos - flange, self.squeeze)
+        return [round(float(v), 2) for v in f]
+
+    def _weld_wrench(self) -> np.ndarray:
+        """The grip weld's force and torque on the tool (world frame)."""
+        m, d = self.model, self.data
+        e = m.equality("grip").id
+        eq = mujoco.mjtConstraint.mjCNSTR_EQUALITY
+        rows = [i for i in range(d.nefc) if d.efc_type[i] == eq and d.efc_id[i] == e]
+        out = np.zeros(6)
+        if len(rows) >= 6:  # the weld's 3 + 3 rows: translation, then rotation (world frame);
+            # J = J_tool0 - J_knob: +f on the tool (it was -f: the knob's; the door pulled out by
+            # the knob read outwards, as the probe showed: knob.probe)
+            out[:] = d.efc_force[rows[:6]]
+        return out
+
+    def _slip(self) -> None:
+        """The fingers hold the knob by friction along their pads (``TWOFG_PAD_MU``): pulled
+        along the gripper's axis harder than that, it slips out and they close on nothing.
+        Across the pads the bar is held by their faces: turning it is no slip."""
+        m, d = self.model, self.data
+        if not (self.twofg and self.gripper_holding):
+            return
+        e = m.equality("grip").id
+        if not d.eq_active[e]:
+            return
+        z = d.body("tool0").xmat.reshape(3, 3)[:, 2]
+        hold = 2 * w.TWOFG_PAD_MU * abs(self.gripper_force_n)
+        if abs(float(self._weld_wrench()[:3] @ z)) > hold:
+            # out it goes: the fingers stay where they are, a little closer (REAL: the reading
+            # fell 56.2 -> 54.4 mm and grip_detected went False, the fingers round the bar)
+            self._weld(False)
+            self.gripper_holding, self.gripper_force_n = False, 0
+            self.gripper_width_mm -= 1.5
 
     def door(self) -> dict:
         """The simulated truth: door and knob angles (deg), latched, gripped by the cup."""
@@ -145,27 +209,33 @@ class MujocoHardware(SimHardware):
                 w.suction(self.model, self.data, self.vacuum)
             return r
         with self.lock:
-            self.part_width_mm = self._between_fingers()
+            got = self._between_fingers()  # the bar's width and offset (mm), or None
+            bar, off = got if got else (None, 0.0)
+            # the fingers move together: off-centre, the near one meets the bar first and both
+            # stop, the gap the bar's width + twice the offset (REAL 10.12.: off-centre, 53.2 mm
+            # read and 25 N sideways)
+            wide = 2 * abs(off) if abs(off) > TWOFG_CENTRED else 0.0  # closer: it centres it
+            self.part_width_mm = None if bar is None else bar + wide + w.TWOFG_READING
         r = super().gripper(*a, **k)
         with self.lock:
-            w.set_fingers(self.model, self.gripper_width_mm / 1000)
-            self._weld(self.gripper_holding)
+            w.set_fingers(self.model, (self.gripper_width_mm - w.TWOFG_READING) / 1000)
+            centred = abs(off) <= TWOFG_CENTRED
+            self.squeeze = np.zeros(3)
+            if self.gripper_holding and not centred:  # pressed by one finger, not held
+                x = self.data.site("tcp").xmat.reshape(3, 3)[:, 0]
+                self.squeeze = np.sign(off) * abs(self.gripper_force_n) * x  # towards the bar
+            self._weld(self.gripper_holding and centred)
         return r
 
-    def _twofg(self, *a) -> dict:
-        with _fingers_inwards():
-            return super()._twofg(*a)
-
-    def gripper_state(self) -> dict:
-        with _fingers_inwards(self.twofg):
-            return super().gripper_state()
-
-    def _between_fingers(self) -> float | None:
-        """The knob's bar, if it is between the fingers so that they'd close on its sides: the
-        width they'd stop at (mm); else None (they close on nothing)."""
+    def _between_fingers(self) -> tuple[float, float] | None:
+        """The knob's bar, if it is between the fingers so that they'd close on its sides: its
+        width across them (mm, real: the bar's rounded edges, ``knob.grip_mm``) and its centre's
+        offset from theirs along the closing direction (mm, + the tool's x); else None (they close
+        on nothing)."""
         m, d = self.model, self.data
         if not w.has(m, "geom", "knob_disc"):
             return None
+        d.qpos[self.arm] = self.q  # where the arm has arrived: the loop may be a frame behind
         mujoco.mj_kinematics(m, d)
         tcp = d.site("tcp")
         r_t = tcp.xmat.reshape(3, 3)
@@ -173,15 +243,17 @@ class MujocoHardware(SimHardware):
         g = bar.xmat.reshape(3, 3)  # x: the bar's width, y: its length, z: along the axis
         size = 2 * m.geom_size[m.geom("knob").id]
         rel = r_t.T @ (bar.xpos - tcp.xpos)
+        bw, bd = size[0] + size[2], size[2]  # the box is the bar less its round edges
+        size = np.array([bw, size[1], bd])
         across = abs(float(r_t[:, 0] @ g[:, 0]))  # the bar's width against the closing x
-        width = float(np.abs(r_t[:, 0] @ g) @ size)  # the bar's extent along x
-        pad = w.TWOFG_FINGER[2] - (0.144 - w.TWOFG_TCP)  # the pads' reach behind the TCP: tips
+        width = (bw - bd) * across + bd  # its extent along x: a box between two cylinders
+        pad = w.TWOFG_FINGER[2] - (w.TWOFG_TIP - w.TWOFG_TCP)  # pads' reach behind the TCP
         ok = (across > np.cos(np.radians(15))
               and abs(rel[0]) < (w.TWOFG_OPEN - width) / 2  # each side inside a finger
               and abs(rel[1]) < (size[1] + w.TWOFG_FINGER[1]) / 2 - 0.004  # 4 mm of pad on it
-              and rel[2] - size[2] / 2 < 0.144 - w.TWOFG_TCP - 0.003  # tips 3 mm past its front
+              and rel[2] - size[2] / 2 < w.TWOFG_TIP - w.TWOFG_TCP - 0.003  # tips past its front
               and rel[2] + size[2] / 2 > -pad)  # fmt: skip
-        return width * 1000 if ok else None
+        return (width * 1000, float(rel[0]) * 1000) if ok else None
 
     def _weld(self, on: bool) -> None:
         """The knob held by the fingers (welded to tool0 where it is), or let go."""
@@ -196,6 +268,12 @@ class MujocoHardware(SimHardware):
             m.eq_data[e, 6:10] = w.quat(r1.T @ k.xmat.reshape(3, 3))
             m.eq_data[e, 10] = 1.0
         d.eq_active[e] = int(on)
+        # held, the weld is the grip: the pads' contacts with the bar (at 0 distance) would fight
+        # it (one finger pressed 40 N, turning swapped it to the other: 58 N). Not held, the
+        # fingers touch (the task feels the knob's face with them)
+        for g in ("finger_a", "finger_b"):
+            i = m.geom(g).id
+            m.geom_contype[i] = m.geom_conaffinity[i] = 0 if on else 1
 
     def info(self) -> dict:
         i = super().info()
@@ -266,7 +344,7 @@ class MujocoHardware(SimHardware):
             "tcp_posture": self.tcp_posture(),
             "flange_posture": fk(self.q),
             "camera_mount": "wrist",
-            "extrinsics": self.t_flange_cam.tolist(),  # the simulated truth
+            "extrinsics": (self.t_flange_cam @ self.eye_error).tolist(),  # true, unless told
             "timestamp": time.time(),
         }
 
@@ -280,16 +358,23 @@ class MujocoHardware(SimHardware):
         try:
             while (viewer is None or viewer.is_running()) and not (until and until.is_set()):
                 t0 = time.monotonic()
+                q0 = np.asarray(self.q, float)
                 self.tick()
+                q1 = np.asarray(self.q, float)
                 steps = max(1, round(self.rate / FPS / m.opt.timestep))  # rate may change
+                vel = (q1 - q0) / (steps * m.opt.timestep)
                 with self.lock:
-                    for _ in range(steps):  # the arm is kinematic: hold it, step the rest
-                        d.qpos[self.arm], d.qvel[self.arm_dof] = self.q, 0
+                    # the arm is kinematic: moved smoothly through the frame (at its velocity), so
+                    # what it holds isn't jolted (a jump a frame, at a high rate, made it slip)
+                    for k in range(steps):
+                        d.qpos[self.arm] = q0 + (k + 1) / steps * (q1 - q0)
+                        d.qvel[self.arm_dof] = vel
                         mujoco.mj_step(m, d)
                         self.latch.step(d)
+                        self._slip()
                     if not self.twofg:
                         w.suction(m, d, self.vacuum)
-                    d.qpos[self.arm] = self.q
+                    d.qpos[self.arm], d.qvel[self.arm_dof] = self.q, 0
                     mujoco.mj_forward(m, d)
                 while not self._renders.empty():
                     if renderer is None:
@@ -310,24 +395,6 @@ class MujocoHardware(SimHardware):
 
 
 # ---------------------------------------------------------------- HTTP
-
-
-_RANGE = threading.RLock()  # _twofg asks gripper_state inside
-
-
-@contextlib.contextmanager
-def _fingers_inwards(on: bool = True):
-    """SimHardware's 2FG7 (sim_hw, the organisers' file: not ours to edit) with the fingers
-    mounted inwards: its range swapped for ``world.TWOFG_RANGE_MM`` while it runs."""
-    if not on:
-        yield
-        return
-    with _RANGE:
-        saved, sim_hw.TWOFG_RANGE_MM = sim_hw.TWOFG_RANGE_MM, w.TWOFG_RANGE_MM
-        try:
-            yield
-        finally:
-            sim_hw.TWOFG_RANGE_MM = saved
 
 
 def make_handler(hw: MujocoHardware):

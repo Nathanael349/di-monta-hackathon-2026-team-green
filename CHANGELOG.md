@@ -4,8 +4,57 @@ Newest first. One line per change that matters to a teammate or the jury.
 
 ## [Unreleased]
 
+- The knob task copes with the cabinet's pose being a little off (ICP's error, the cabinet
+  placed by hand): it measures what it can't trust.
+  - It touches the knob's face with the fingers closed before gripping: its depth along the
+    axis comes from the plane (ICP), and 5 mm off the fingers closed on nothing.
+  - It finds the knob sideways by touch when the looks are off (on the robot they were 17 mm
+    off). First it goes in with the fingers open; if a finger lands on the bar, it tries 15 mm
+    and then 30 mm to either side. Gripped off-centre, the reading (bar + twice the offset) and
+    the sideways force tell it how far to move and which way, and it grips again.
+  - `make knob-sweep KNOB_SWEEP_ARGS="--eye"`: the looks off sideways in the sim (`--eye`:
+    an error in the reported hand-eye).
+  - It probes the door's stiffness and corrects the hinge from the radial force as the door
+    opens (`HingeFit`); a force stop while opening refits and goes on.
+  - The knob's end stop is the torque's rise above the turn's own trend, so an axis a degree off
+    no longer reads as the end stop.
+  - A watched move is done only once the server has taken it: a long path's "arrived" was the
+    last move's, and the next chunk went off from the wrong place.
+  - `make knob-sweep`: the task told the cabinet off by mm and degrees, in parallel, with and
+    without the hinge correction (`knob_demo --told`, `--no-adapt`).
+- Fixed: `geometry.matrix_to_rotvec` near 180° (179.96° came out 72°): the IK sent the arm to a
+  square look past the knob.
+- The MuJoCo knob cell: the door gives (15 N/mm, a guess), the fingers touch the knob (mid-phase
+  off: it missed the moved finger geoms), the key cylinder is solid, and `tcp_force` has the
+  weld's force on the tool (it had the knob's sign).
+
 - `make capture` (`team_solution/capture_poses.py`): the arm goes to pose1 and pose2 of slot 10.12.
   and records the wrist D455's colour + depth at each, replayable with `locate --replay`.
+- The knob task and its MuJoCo cell follow the real cell (slot 10.12., `data/session_20261210`):
+  - the lock turns only clockwise, unlocks by ~9° and has an end stop;
+  - the bar is 22 mm wide with rounded edges, and the key cylinder is silver on black;
+  - the 2FG7's tips are 160 mm out, and the server reports the gap + 33.9 mm (`knob.yaml`);
+  - the camera uses the hand-eye of 10.12. (the sim's camera, and `cabinet.CALIBRATED_T_FLANGE_CAM`);
+  - the near look is square to the knob at 18 cm (slanted at 30 cm where out of reach).
+
+  The task:
+  - holds the knob square (2° off its axis, was 10°), straight in along the axis, or slid up
+    the bar from below where that is out of reach;
+  - turns the knob to its end stop, watching the force and the torque about its axis, and eases
+    off;
+  - opens the door in 5° chunks, each planned from where the arm is, with the door's angle
+    from the gripper's pose;
+  - pulls the door with waypoints every 0.25° (and more where the wrist turns fast near its
+    singularity): the force on the knob stays ~6 N on average, 13 N at most, in the sim;
+  - watches each move (force change, safety stop, motion status, "not_started");
+  - after each chunk checks the grip: it squeezes again once if the knob slips, and lets go
+    and stops if the grip is lost.
+
+  The sim reports `tcp_force`, and the grip slips when pulled harder along the fingers than
+  their friction holds. `make mujoco-knob MUJOCO_ARGS=--as-found` puts the cabinet where it
+  stood. A test runs the detector on the robot's real frames of the knob. In the cell the task
+  reads ~55.9 mm at the grip (the robot: 55.7), turns ~9.3°, and opens the door to 90°, also with
+  MoveIt.
 - The knob's OpenCV detection in RViz (`make knob-moveit`): each look the task acts on
   (`/knob/detection`), the detector live on the wrist camera (`/knob/camera`, `--live-hz`), and
   markers for the CAD's knob and the detected one (`/knob/markers`).

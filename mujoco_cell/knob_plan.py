@@ -41,13 +41,13 @@ def moves(cell: DoorCell, seed=None, roll: float = task.ROLL, angle: float = tas
     n, _, up = task.door_plane(cell)
     disc = task.nominal_disc(cell)
     far_pose = task.look_pose(disc, task.far_view(cell), up, task.FAR, t_fc)
-    far = _solve(far_pose, seed or task.GRIP_SEED, "far look")
-    near = _solve(task.look_pose(disc, n, up, task.NEAR, t_fc), far, "near look")
+    far = _solve(far_pose, task.FAR_SEED, "far look")
+    near, _ = task.near_look(cell, disc, t_fc, far)
     p = task.plan(cell, disc, up, seed=seed, roll=roll, angle=angle)
     turned = float(np.degrees(task.TURN))
     nt = len(p.turn)
     out = [
-        ("to the far look", [HOME, far], [0, 0], [0, 0], False),
+        ("to the far look", [HOME, task.wrist_first(far), far], [0] * 3, [0] * 3, False),
         ("to the near look", [far, near], [0, 0], [0, 0], False),
         ("in front of the knob", [near, p.pre], [0, 0], [0, 0], False),
         ("in to the knob", [p.pre, *p.approach], [0] * (len(p.approach) + 1),
@@ -148,14 +148,25 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="mujoco_cell.knob_plan", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)  # fmt: skip
     ap.add_argument("--search", action="store_true", help="search the arm shape (minutes)")
+    ap.add_argument("--cabinet", nargs="+", type=float, metavar="DX DY YAW",
+                    help="the cabinet moved from the CAD (m, m, deg); 10.12.: 0.0868 0.0083 1.91",
+                    )  # fmt: skip
     args = ap.parse_args(argv)
+    cell = DoorCell.load()
+    cab = None
+    if args.cabinet:
+        from team_solution.door import cabinet_offset
+
+        cab = cabinet_offset(cell, *args.cabinet)
+        cell = cell.moved(cab)
     if args.search:
         print("best:")
         for dist, where, angle, roll, grip in search()[:5]:
             print(f"{dist * 100:5.1f} cm  in at {angle} deg, roll {roll:+.0f}, {grip}  {where}")
         return
     print(f"{'move':22s} {'to the cell':>40s}   {'to itself':>40s}   fingertips to the door")
-    for name, best in check():
+    for name, best in check(cell, c=clearance(w.cabinet_offset(*args.cabinet) if cab is not None
+                                                else None)):  # fmt: skip
         cols = [f"{d * 100:5.1f} cm {who:>32s}" for d, who in (best["cell"], best["arm"])]
         tips = f"{best['tips'][0] * 100:5.1f} cm" if "tips" in best else "    -   "
         flag = "   <-- too close" if short(best) else ""

@@ -50,6 +50,13 @@ KNOB_SPRING = 0.5  # GUESS: N m/rad back to rest
 DOOR_POP = np.radians(10.0)  # GUESS: released, the latch's spring pushes the door open this far
 POP_SPRING = 60.0  # GUESS: N m/rad, while the door is open less than DOOR_POP
 DOOR_FRICTION = 4.0  # GUESS: N m in the hinges and the seal; stops the door near DOOR_POP
+# GUESS: the door gives square to its hinge (the hinge's play, the panel, the fingers' pads, the
+# knob's play, all in one): a spring on two slides under the hinge (knob cell only). Rigid, a
+# 0.1 mm step off the door's arc pulled 80 N; on 10.12. the door went to 80 deg with <= 54 N on
+# a hinge known to ~1 cm. The knob task measures it on the door (knob.probe)
+DOOR_PLAY_STIFF = 15e3  # N/m
+DOOR_PLAY_DAMP = 300.0  # N s/m
+DOOR_PLAY_RANGE = 0.008  # m
 SUCTION_REACH = 0.01  # GUESS: the vacuum grips a surface this close to the cup (m)
 
 # --- end effector: Schmalz ECBPi 12 24V-DC M12-8 (10.03.01.00314), on the flange axis
@@ -67,11 +74,14 @@ INTRINSICS = {  # CALIB: reported by the camera in every frame of slot 8.12.
     "cx": 643.6538696289062,
     "cy": 369.5172119140625,
 }
-T_FLANGE_CAM = np.array(  # CALIB: hand-eye, OpenCV camera frame (x right, y down, z forward)
+# CALIB 10.12.: hand-eye, OpenCV camera frame (x right, y down, z forward). ChArUco 24 mm (the
+# board printed at 96 %), 18 views, 0.79 px rms bundle-adjusted (data/session_20261210). The
+# 8.12. one was 7.8 deg off. team_solution.cabinet.CALIBRATED_T_FLANGE_CAM: the same
+T_FLANGE_CAM = np.array(
     [
-        [-0.01723, -0.98798, -0.15360, -0.07633],
-        [0.99983, -0.01593, -0.00969, 0.01200],
-        [0.00712, -0.15374, 0.98809, 0.01215],
+        [-0.01459, -0.99973, -0.01826, -0.07482],
+        [0.99989, -0.01458, -0.00056, 0.01122],
+        [0.00029, -0.01826, 0.99983, 0.01286],
         [0.0, 0.0, 0.0, 1.0],
     ]
 )
@@ -80,8 +90,8 @@ DEPTH_RANGE = (0.4, 6.0)  # SHEET: the D455 reads no depth outside this (m)
 
 # --- the T-handle lock (``build(lock="thandle")``): the cabinet's lock as on the robot, in place of
 # the CAD's rocker plate on the door's lock-side edge. A T: a black bar on a stem out of the edge,
-# the stem (its axis, square to the edge) in the bar's middle, a white disc on the bar's front on
-# the axis. Sizes: team_solution/knob.yaml (our measurements), shared with the task.
+# the stem (its axis, square to the edge) in the bar's middle, the silver key cylinder on the
+# bar's front on the axis. Sizes: team_solution/knob.yaml (our measurements), shared with the task.
 # Door frame (m): x out of that edge, y up, z out of the front. The lock's frame: z out of the
 # edge (its axis), y up, x = y cross z (towards the cabinet)
 KNOB_FILE = ROOT / "team_solution/knob.yaml"
@@ -89,13 +99,15 @@ KNOB_FILE = ROOT / "team_solution/knob.yaml"
 # x 605 mm (CAD, by ray)
 THANDLE_AXIS = np.array([0.605, 1.245, 0.0375])
 THANDLE_ROT = np.array([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]])  # lock -> door
-THANDLE_PLATE = (0.050, 0.110, 0.003)  # GUESS: the lock's plate on the door: width, height, thick
+THANDLE_PLATE = (0.050, 0.100, 0.003)  # PHOTO 10.12.: the lock's plate: width, height, thick
 THANDLE_DISC_T = 0.001  # the disc's thickness, proud of the bar
 
 
 def knob_size(path=None) -> dict:
     """``knob.yaml`` in m: ``width``, ``length``, ``thickness`` (the bar), ``disc_height`` (the
-    disc's face above the edge), ``disc_diameter``; and ``gap``, plate -> the bar's back."""
+    disc's face above the edge), ``disc_diameter``, ``gripper_tips`` (flange -> fingertips),
+    ``gripper_reading_offset`` (the server's width - the real gap); and ``gap``, plate -> the
+    bar's back."""
     import yaml
 
     raw = yaml.safe_load(open(path or KNOB_FILE))
@@ -107,22 +119,30 @@ def knob_size(path=None) -> dict:
     return out
 
 
-THANDLE_RANGE = np.radians([-2.0, 95.0])  # GUESS: + = the top towards the door's front
-THANDLE_UNLOCK = np.radians(60.0)  # GUESS: turned this far, the latch releases
+# REAL 10.12.: the lock turns only clockwise seen from the robot (- about the axis out of the
+# edge: + is counter-clockwise, the top towards the door's front). Counter-clockwise it is blocked
+# at once (a protective stop). Clockwise it was open at 9.4 deg, where it stiffened: its end stop
+THANDLE_RANGE = np.radians([-10.0, 0.5])
+THANDLE_UNLOCK = np.radians(-8.0)  # GUESS within the real 0-9.4: turned this far, it's open
 THANDLE_SPRING = 0.3  # GUESS: N m/rad back to rest
 THANDLE_ARMATURE = 0.01  # GUESS: kg m^2, the latch's works; it also stiffens the fingers' hold
 
-# --- end effector, ``build(gripper="2fg7")``: OnRobot 2FG7, fingers mounted inwards: an external
-# grip of 1-39 mm (SHEET), so it closes on the knob's 16 mm bar from its sides. On the cell the
-# fingers are mounted outwards (33-71 mm, team_solution.sim_hw): flip them, and the server's
-# gripper range is the organisers' to change. SHEET: 144 x 90 x 71 mm, 1.1 kg; how that splits
-# into body and fingers is a GUESS. Tool0 frame: the fingers close along x
-TWOFG_BODY = (0.090, 0.071, 0.105)  # x, y, z from the flange
-TWOFG_FINGER = (0.008, 0.018, 0.039)  # each: thickness (x), width (y), length (z)
+# --- end effector, ``build(gripper="2fg7")``: OnRobot 2FG7, as on the cell (REAL 10.12.): the
+# fingers mounted inwards, but the server is configured for outwards: it reports the gap plus
+# ``gripper_reading_offset_mm`` (33.9 with the fingers touching), in its 33-71 mm range
+# (team_solution.sim_hw, as here). Flange -> fingertips ``gripper_tips_mm`` (the label on it:
+# 16 + 99 + 45 mm). Both in knob.yaml. How the 1.1 kg splits is a GUESS. Tool0: they close along x
+TWOFG_TIP = knob_size()["gripper_tips"]
+TWOFG_READING = knob_size()["gripper_reading_offset"] * 1000  # mm
+TWOFG_FINGER = (0.008, 0.018, 0.045)  # each: thickness (x), width (y), length (z)
+TWOFG_BODY = (0.090, 0.071, TWOFG_TIP - TWOFG_FINGER[2])  # x, y, z from the flange (16 + 99)
 TWOFG_MASS = 1.1
-TWOFG_TCP = 0.138  # flange -> the middle of the finger pads, 6 mm short of the tips
-TWOFG_RANGE_MM = (1.0, 39.0)  # SHEET: external grip, fingers inwards
-TWOFG_OPEN = TWOFG_RANGE_MM[1] / 1000  # m between the fingers, open
+TWOFG_TCP = TWOFG_TIP - 0.006  # flange -> the middle of the finger pads, 6 mm short of the tips
+TWOFG_OPEN = (71.0 - TWOFG_READING) / 1000  # m between the fingers, open (the server's 71 mm)
+# GUESS: the pads' friction (rubber): they hold 2 x MU x the grip force pulled along them. REAL:
+# 40 N held the knob against 123 N at its end stop, and slipped from 70 deg of door
+TWOFG_PAD_MU = 1.0
+
 
 GREY, STEEL = [0.55, 0.55, 0.55, 1], [0.7, 0.72, 0.75, 1]
 DARK, WALL = [0.15, 0.16, 0.19, 1], [0.35, 0.36, 0.4, 1]
@@ -223,6 +243,11 @@ def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers
     # door: hinged at its outer edge, opens towards the robot (0 = shut)
     door = world.add_body(name="door", pos=p_machine + r_machine @ HINGE / 1000,
                           quat=quat(r_machine))  # fmt: skip
+    if lock != "rocker":  # the knob task holds the door: it gives square to its hinge
+        for name, ax in (("door_play_x", [1, 0, 0]), ("door_play_z", [0, 0, 1])):
+            door.add_joint(name=name, type=mujoco.mjtJoint.mjJNT_SLIDE, axis=ax,
+                           range=[-DOOR_PLAY_RANGE, DOOR_PLAY_RANGE], limited=True,
+                           stiffness=DOOR_PLAY_STIFF, damping=DOOR_PLAY_DAMP)  # fmt: skip
     door.add_joint(name="door", type=mujoco.mjtJoint.mjJNT_HINGE, axis=[0, -1, 0],
                    range=np.radians([0, 120]), limited=True, damping=5.0,
                    frictionloss=DOOR_FRICTION, springref=DOOR_POP)  # fmt: skip
@@ -283,6 +308,10 @@ def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers
                        pos=p, rgba=[1, 0, 0, 1], contype=0, conaffinity=0)  # fmt: skip
 
     model = spec.compile()
+    if gripper != "ecbpi":
+        # set_fingers moves the finger geoms; the mid-phase culls by each geom's box from the
+        # compile (the fingers open): closed, they went through the knob untouched
+        model.opt.disableflags |= mujoco.mjtDisableBit.mjDSBL_MIDPHASE
     data = mujoco.MjData(model)
     data.qpos[arm_qpos_index(model)] = HOME
     data.qpos[model.joint("door").qposadr[0]] = np.radians(door_deg)
@@ -292,15 +321,20 @@ def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers
 
 def _thandle(door, shift: np.ndarray, size: dict) -> None:
     """The T-handle on the door's lock-side edge (``knob.yaml``'s ``size``): the body "lock" (its
-    frame: ``THANDLE_ROT``) with the plate, and on it the body "knob" (stem, bar, white disc),
+    frame: ``THANDLE_ROT``) with the plate, and on it the body "knob" (stem, bar, the "disc"),
     which turns about the joint "knob": the lock's z, out of the edge."""
     box, cyl = mujoco.mjtGeom.mjGEOM_BOX, mujoco.mjtGeom.mjGEOM_CYLINDER
     lock = door.add_body(name="lock", pos=THANDLE_AXIS + [0.0, shift[1], shift[0]],
                          quat=quat(THANDLE_ROT))  # fmt: skip
     pw, pl, pd = size["width"], size["length"], size["thickness"]
     plate_w, plate_h, plate_t = THANDLE_PLATE
-    lock.add_geom(name="knob_plate", type=box, size=[plate_w / 2, plate_h / 2, plate_t / 2],
-                  pos=[0, 0, plate_t / 2], rgba=[0.45, 0.46, 0.48, 1])  # fmt: skip
+    lock.add_geom(
+        name="knob_plate",
+        type=box,
+        size=[plate_w / 2, plate_h / 2, plate_t / 2],
+        pos=[0, 0, plate_t / 2],
+        rgba=[0.06, 0.06, 0.07, 1],
+    )  # fmt: skip  REAL: black
     knob = lock.add_body(name="knob")
     knob.add_joint(name="knob", type=mujoco.mjtJoint.mjJNT_HINGE, axis=[0, 0, 1],
                    range=THANDLE_RANGE, limited=True, stiffness=THANDLE_SPRING, damping=0.05,
@@ -308,12 +342,19 @@ def _thandle(door, shift: np.ndarray, size: dict) -> None:
     back = plate_t + size["gap"]
     knob.add_geom(name="knob_stem", type=cyl, size=[0.006, back / 2, 0], pos=[0, 0, back / 2],
                   rgba=[0.05, 0.05, 0.05, 1], mass=0.01)  # fmt: skip
-    knob.add_geom(name="knob", type=box, size=[pw / 2, pl / 2, pd / 2],
-                  pos=[0, 0, back + pd / 2], rgba=[0.03, 0.03, 0.03, 1], mass=0.05)  # fmt: skip
+    # the bar: rounded along its long edges (PHOTO 10.12.), a box between two cylinders. "knob"
+    # carries the whole bar's size (the grip's checks); it is the box, the cylinders round it
+    black = [0.03, 0.03, 0.035, 1]
+    knob.add_geom(name="knob", type=box, size=[(pw - pd) / 2, pl / 2, pd / 2],
+                  pos=[0, 0, back + pd / 2], rgba=black, mass=0.05)  # fmt: skip
+    for side, name in ((1, "knob_edge_a"), (-1, "knob_edge_b")):
+        knob.add_geom(name=name, type=cyl, size=[pd / 2, pl / 2, 0], rgba=black, mass=0.005,
+                      pos=[side * (pw - pd) / 2, 0, back + pd / 2],
+                      quat=[np.sqrt(0.5), np.sqrt(0.5), 0, 0])  # fmt: skip
     t = THANDLE_DISC_T
+    # REAL: the "disc" is the lock's silver key cylinder (14 mm seen from 30 cm), not white
     knob.add_geom(name="knob_disc", type=cyl, size=[size["disc_diameter"] / 2, t / 2, 0],
-                  pos=[0, 0, back + pd + t / 2], rgba=[0.97, 0.97, 0.97, 1],
-                  contype=0, conaffinity=0)  # fmt: skip
+                  pos=[0, 0, back + pd + t / 2], rgba=[0.78, 0.78, 0.8, 1])  # fmt: skip
 
 
 def _twofg(tool0) -> None:
@@ -337,7 +378,7 @@ def set_fingers(model, width_m: float) -> None:
         a, b = model.geom("finger_a").id, model.geom("finger_b").id
     except KeyError:
         return
-    half = (width_m + TWOFG_FINGER[0]) / 2
+    half = (max(width_m, 0.0) + TWOFG_FINGER[0]) / 2
     model.geom_pos[a, 0], model.geom_pos[b, 0] = half, -half
 
 
@@ -386,7 +427,7 @@ class Latch:
 
     def step(self, data) -> None:
         if data.eq_active[self.eq]:
-            if data.qpos[self.knob] > self.unlock:
+            if data.qpos[self.knob] / self.unlock >= 1.0:  # turned far enough its way
                 data.eq_active[self.eq], self.opened = 0, False
         elif data.qpos[self.door] > np.radians(3):
             self.opened = True

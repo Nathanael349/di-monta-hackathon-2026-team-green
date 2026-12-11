@@ -21,7 +21,7 @@ of each look (``far/``, ``near/``), replayable with ``--replay``.
 
 The camera: the colour intrinsics the server sends with each frame (depth is aligned to
 colour), the hand-eye from the server (``extrinsics``), else ``data/hand_eye.json``, else our
-slot-8.12. calibration (``cabinet.CALIBRATED_T_FLANGE_CAM``); it says which. Lens distortion
+slot-10.12. calibration (``cabinet.CALIBRATED_T_FLANGE_CAM``); it says which. Lens distortion
 isn't applied (the D455's colour coefficients are near 0).
 
 Before ``--push``: the arm first goes home with a plain joint move from where you left it, NOT

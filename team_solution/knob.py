@@ -3,26 +3,33 @@ Open the cabinet by its T-handle lock with the OnRobot 2FG7: see the knob, grip 
 turn it, and pull the door open by it in one grip.
 
 The lock sits on the door's lock-side edge, where the CAD has its knob: a T, a black bar on a stem
-out of the edge, the stem (the knob's axis, square to the edge) in the bar's middle and a white
-disc on the bar's front, on the axis. Its sizes are ``knob.yaml``: change them there when measured
-(the MuJoCo cell reads the same file). One image gives only the direction to the disc; the edge's
-plane, from the CAD, gives the distance: the disc's centre is where the camera's ray through its
-pixel meets the plane of the disc's face, ``disc_height_mm`` above the edge ("Plane-Constrained
-Monocular Grasping of a T-Handle Cabinet Lock"). The plane's normal is the knob's axis; the bar's
-direction in the image gives how the fingers turn. No depth: the D455 reads none this close. The
-disc is found with OpenCV: ``HoughCircles``, then an ellipse fitted to its outline.
+out of the edge, the stem (the knob's axis, square to the edge) in the bar's middle and the lock's
+silver key cylinder (the "disc") on the bar's front, on the axis. Its sizes, and the 2FG7's as
+mounted, are ``knob.yaml``: change them there when measured (the MuJoCo cell reads the same
+file). One image gives only the direction to the disc; the edge's plane, from the CAD, gives the
+distance: the disc's centre is where the camera's ray through its pixel meets the plane of the
+disc's face, ``disc_height_mm`` above the edge ("Plane-Constrained Monocular Grasping of a
+T-Handle Cabinet Lock"). The plane's normal is the knob's axis; the bar's direction in the image
+gives how the fingers turn. No depth: the D455 reads none this close. The disc is found with
+OpenCV: ``HoughCircles``, then an ellipse fitted to its outline.
+
+What the real cell showed (slot 10.12., ``data/session_20261210``) is built in: the fingertips
+160 mm out, the server reading the gap + 33.9 mm, the lock turning only clockwise and stopping
+at ~9.4 deg, the near look slanted, and the door opened chunk by chunk from the gripper's pose.
 
 1. **far look**: the camera 45 cm from where the CAD has the knob, slanted 30 deg towards the
    robot (square is out of reach): the disc, the bar
-2. **near look**: 22 cm square in front of what the far look found: the same, again (they must
-   agree)
+2. **near look**: 30 cm, the same slant, in front of what the far look found: the same, again
+   (they must agree)
 3. **grip**: the fingers on the bar's sides, the gripper's axis on the knob's; in straight along
-   it, close, check the width (the bar's). The 2FG7's fingers must be mounted inwards (1-39 mm):
-   outwards, as on the cell now, it closes to 33 mm at the least
-4. **turn** the knob ``TURN`` about its axis: the latch releases
-5. **open**: pull the door round its hinge to ``MAX_OPEN``, holding the knob all the way: it lets
-   go only there, then backs off straight out and goes home. The edge turns towards the robot as
-   the door opens: the arm follows it easily (the door task grips there for the same reason)
+   it, close, check the width (``reading_mm``: the bar's, plus what the server adds)
+4. **turn** the knob clockwise, a degree at a time, until the force rises (its end stop) or
+   ``TURN``; less than ``TURN_MIN``: it didn't open
+5. **open**: pull the door round its hinge to ``MAX_OPEN``, holding the knob all the way, in 5 deg
+   chunks of 0.5 deg waypoints, each planned from where the arm is; the door's angle from the
+   gripper's pose. Each chunk is watched (force change, safety, the motion's status); the grip
+   after each: slipping, it squeezes harder once; lost, it lets go and stops. At the end it lets
+   go, backs off straight out and goes home
 
 The free moves (home, to the looks, to the grip, home again) are planned by ``planner`` (MoveIt:
 ``team_green_ros``'s ``knob_task``) around the cell; without one they are joint moves. The moves
@@ -41,6 +48,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -48,7 +56,7 @@ import numpy as np
 
 from team_solution import door as dt
 from team_solution.door import CELL_FILE, HOME, DoorCell, DoorError, Planner, _check, _go, _solve
-from team_solution.geometry import rotvec_to_matrix
+from team_solution.geometry import fk_matrix, matrix_to_rotvec, rotvec_to_matrix
 from team_solution.hw_client import HardwareClient, HardwareError
 
 log = logging.getLogger(__name__)
@@ -63,7 +71,8 @@ KNOB_FILE = Path(__file__).with_name("knob.yaml")
 
 def knob_size(path=KNOB_FILE) -> dict:
     """``knob.yaml`` in m: ``width``, ``length``, ``thickness`` (the bar), ``disc_height`` (the
-    disc's face above the edge), ``disc_diameter``."""
+    disc's face above the edge), ``disc_diameter``; the 2FG7's ``gripper_tips`` (flange ->
+    fingertips) and ``gripper_reading_offset`` (the server's width - the real gap)."""
     import yaml
 
     return {k[:-3]: float(v) / 1000 for k, v in yaml.safe_load(Path(path).read_text()).items()}
@@ -74,39 +83,131 @@ BAR_W, BAR_L, BAR_D = _SIZE["width"], _SIZE["length"], _SIZE["thickness"]  # the
 DISC_D = _SIZE["disc_diameter"]
 H_FACE = _SIZE["disc_height"]  # the edge -> the disc's face, along the axis
 DISC_T = 0.001  # the disc proud of the bar (mujoco_cell.world.THANDLE_DISC_T)
-TURN = np.radians(90.0)  # GUESS: its top towards the door's front; the latch goes at about 60
+# REAL 10.12.: the lock turns clockwise seen from the robot (- about the axis out of the edge);
+# counter-clockwise it is blocked at once (a protective stop). It was open at 9.4 deg, where it
+# went stiff: its end stop. So: turn up to TURN, a TURN_STEP at a time, and stop when the force
+# rises by TURN_FORCE (the end stop); less than TURN_MIN turned: it didn't open
+TURN = np.radians(-15.0)
+TURN_MIN = np.radians(7.0)
+TURN_FORCE = 50.0  # N, the change from the turn's start (the real run's limit)
+# N m about the knob's axis: held square, the end stop pushes back as a twist about the
+# gripper's own axis: torque at the flange, hardly any force (the real run, slanted 10 deg, saw
+# it as 123 N). Only about the axis: the latch letting go pops the door, a torque across it (sim:
+# 3.7 N m). And above the trend of the turn's first degrees, not its level: turned about an axis
+# off the knob's (ICP's yaw 1 deg off), the torque grows with the angle (the rigid sim: 0.9 N m
+# per deg), as it does with the knob's spring; the end stop is where it gets stiffer. GUESS: the
+# sim's end stop is 2.5 N m above the trend by 1 deg past it; check the real lock on the robot
+TURN_TORQUE = 1.5
+TURN_TREND = np.radians([1.0, 4.0])  # the trend fitted over this much of the turn (the knob free)
+TURN_EARLY = 4.5  # N m: before the trend is known, the most it may rise (blocked, not turning)
+EASE = np.radians(1.5)  # turned back off the end stop: the strain would load the grip (sim: ~60 N
+# along the fingers, which with the door's pull made it slip)
+TURN_SPEED = 0.05  # rad/s: slow, so the force is seen rising before it is high (REAL: 123 N)
 
-# --- the 2FG7, fingers mounted inwards: an external grip of 1-39 mm (mujoco_cell.world.TWOFG_*)
-TCP_Z = 0.138  # flange -> the middle of the finger pads (mujoco_cell.world.TWOFG_TCP)
-GRIP_TOL_MM = 1.5
-GRIP_FORCE = 60  # N: GUESS, the least that turns the knob; raise it in steps on the robot
-PAD_TIP = 0.006  # the TCP -> the fingertips (mujoco_cell.world: 144 mm less TWOFG_TCP)
-GRIP_SHORT = 0.005  # the fingertips stop this far short of the bar's back: they hold the rest
-# of its thickness and keep 1 cm off the door's edge, slanted as they come in (APPROACH)
+# --- the 2FG7 as on the cell: fingers inwards, the server's readings offset (knob.yaml)
+TIPS = _SIZE["gripper_tips"]  # REAL: flange -> fingertips, 160 mm (mujoco_cell.world.TWOFG_TIP)
+READING_MM = _SIZE["gripper_reading_offset"] * 1000  # the server's width_mm - the real gap
+PAD_TIP = 0.006  # the TCP -> the fingertips
+TCP_Z = TIPS - PAD_TIP  # flange -> the middle of the finger pads (mujoco_cell.world.TWOFG_TCP)
+GRIP_TOL_MM = 1.5  # the reading against grip_mm(): REAL 21.8 mm against 21.75 expected
+GRIP_FORCE = 60  # N: the real run gripped with 40 and slipped from 70 deg: more
+REGRIP_FORCE = 80  # N: the server's most (gripper.force_max), squeezed again when it slips
+SLIP_MM = 1.0  # the reading this far under the grip's: the knob is slipping out (REAL: 56.2 ->
+# 55.5 -> 55.1 -> 54.4 mm from 70 deg, lost at 80.7)
+GRIP_SHORT = 0.0015  # the fingertips stop this far short of the bar's back: the pads on most of
+# its thickness (6.5 of 8 mm), the tips ~1.6 cm off the door's edge (square, they don't swing
+# nearer it). 5 mm short left 3 mm on the bar: the sim's least, a coin toss
 GRIP_DEPTH = BAR_D - GRIP_SHORT  # the fingertips this far behind the bar's front
 
 # --- the looks and the moves
-FAR, NEAR = 0.45, 0.22  # m: camera -> the disc
-# the far look is slanted towards the robot (the door's front) by this: square to the edge, 45 cm
-# out, is beyond the UR20's reach (1 m beside the cabinet). Within MAX_VIEW
+FAR, NEAR = 0.45, 0.30  # m: camera -> the disc
+# the far look is slanted towards the robot (the door's front) by this: square at 45 cm is
+# beyond the UR20's reach. Within MAX_VIEW. The near look is square to the knob, NEAR_SQUARE
+# out (the disc a circle, the plane's offset no longer moving it sideways); where that is out of
+# reach (the arm at full stretch: the cabinet further away), slanted as the far one, NEAR out.
+# REAL: 22 cm square was out of reach; 18 cm is in reach where the cabinet stood on 10.12.
 FAR_SLANT = np.radians(30)
+NEAR_SQUARE = 0.18
 AGREE = 0.010  # m: the near look may move the knob this far from the far look's, no further
 PRE = 0.08  # m: the bar's front -> the fingertips, before going in
-# the gripper comes in turned this far from the knob's axis towards the robot, about the bar's
-# length: square to the edge the wrist is out of reach, and under 8 deg the arm flips as it pulls
-# the door. The fingers then close on the bar's sides at this slant (the sim grips up to 15 deg),
-# spanning a little more than its width: grip_mm()
-APPROACH = np.radians(10)
+# The knob's depth along its axis is felt, not seen: the square near look can't see it, and
+# the D455 has no depth at 18 cm. The plane's depth comes from ICP: 5 mm off and the fingers
+# close on nothing; a 1 deg yaw of the cabinet is ~12 mm at the knob (0.68 m from its foot), and
+# too deep they touch the plate and the knob won't turn. So the closed fingers touch the disc's
+# face first (REAL 10.12.: the first approach stopped on 32 N where the fingers met the knob)
+TOUCH_SHORT = 0.015  # m: fast in to this far short of where the face should be, then slow
+TOUCH_OVER = 0.015  # m: past it at most (the plane this far off: no knob there)
+TOUCH_FORCE = 12.0  # N: the force change that stops the slow move in
+TOUCH_SEEN = 4.0  # N: backing off, the face is where the force falls under this
+TOUCH_BACK = 0.00025  # m per step backing off
+TOUCH_SPEED = 0.02  # rad/s
+# the grip, the knob off sideways (the fingers close across the bar): a look's error the touch
+# doesn't see. Open (37 mm, the bar 22) the fingers take it up to 7.5 mm off; closed off-centre,
+# the near finger meets the bar first and both stop: the gap is the bar + twice the offset, the
+# force on the tool towards the bar (REAL 10.12.: 53.2 mm read, 25 N sideways). Further off, an
+# open finger meets the bar's front on the way in: back out and try beside it.
+GRASP_FORCE = 15.0  # N: the way in stopped by this (an open finger on the bar's front)
+GRASP_SHORT = 0.005  # m: the fingertips fast to this far short of the disc's face, then slow
+SEARCH = 0.015  # m sideways, then twice that, each way: where a blocked way in is tried again
+SHIFTS = (0.0, SEARCH, -SEARCH, 2 * SEARCH, -2 * SEARCH)
+EDGE_DEEPER = 0.010  # m: an open touch this much deeper than another met the door's edge, the bar
+# astride the fingers, not the bar's front (~20 mm in front of the edge: sim 20.3, REAL: measure)
+SIDE_FORCE = 10.0  # N: closed off-centre, the sideways force tells the side above this
+CENTRE_TRIES = 3  # closes off-centre, each followed by a move sideways, then give up
+# the gripper holds the knob square: its axis on the knob's, to 2 deg. Turning the knob is then
+# (nearly) a turn of wrist 3 alone, and the fingers lie flat on the bar's sides: nothing wedges
+# them at its corners. Not 0: exactly square, the door's swing takes wrist 5 through its
+# singularity (joint 5 at 0) and folds the elbow until the forearm is 1.1 cm from wrist 2 at 80
+# deg; from 2 deg on it keeps 1.8 cm. (It was 10 deg, when square was thought out of reach.)
+# It comes in straight along the axis; where that is out of reach (8 cm out along the axis is
+# beyond full stretch when the cabinet stands as the CAD has it, not as it stood on 10.12.), it
+# slides onto the bar along its length from SLIDE below, square all the way
+APPROACH = np.radians(2)
+SLIDE = 0.15  # m: shorter, the move to its start passes the knob closer than 1.5 cm
 IN_STEP = 0.01  # m between waypoints of the straight moves
-TURN_STEP = np.radians(5)
-SWING_STEP = 2.0  # deg
-CHUNK = 5  # swing waypoints a move
+TURN_STEP = np.radians(1)
+# the door: chunks of CHUNK_DEG, a waypoint every SWING_STEP, each chunk planned from where the
+# arm really is and the door's angle measured from the gripper's pose. REAL: a whole path planned
+# in advance in 1 deg steps flipped the wrist near 42 deg (joint 5 down to 2.3 deg); this went
+# through. A chunk stops when the force changes by FORCE_LIMIT from its start: the UR20's
+# estimate drifts ~30 N in slow moves (payload 0), so changes, never values
+# Between two waypoints the arm moves joint-linearly: the gripper leaves the door's arc a little
+# and pulls on the knob across it. Finer waypoints keep it on the arc, the force flat. In the sim
+# (held square, as-found cabinet), the peak per chunk: 0.5 deg / 2 deg joints: mean 20 N, max 34;
+# 0.25 / 1: mean 6 N, max 13; 0.1 / 0.5: mean 4 N, max 13 (not worth 2.5x the waypoints)
+SWING_STEP = 0.25  # deg
+JOINT_STEP = np.radians(1.0)  # the most any joint moves between two waypoints of the door's arc
+CHUNK_DEG = 5.0
+FORCE_LIMIT = 70.0  # N
+# The hinge, corrected from the force as the door opens (HingeFit). The arm holds the knob on an
+# arc about the hinge from ICP; where that hinge is off by d, the arc leaves the door's by
+# d.(u(a) - u0) (u: hinge -> knob, square to the axis), and the door pushes the knob back
+# along u. After each chunk, that radial force (its change since the door was shut: the robot's
+# estimate drifts) over the stiffness gives how far off the arc the knob is; a least squares fit
+# of all the chunks so far, held to the ICP hinge, moves the hinge. The stiffness is measured on
+# the door (PROBE): the sim's grip is rigid (~80 N/mm: 1 cm hinge error, 71 N by 5 deg); the
+# real one is softer (pads, fingers, the hinge's play: 10.12. went to 80 deg with <= 54 N)
+HINGE_SIGMA = 0.010  # m: how far ICP's hinge may be off (1 sigma): the prior's weight
+FORCE_SIGMA = 5.0  # N: the force's noise and drift between two chunk ends (1 sigma). REAL: the
+# estimate drifts ~30 N in long slow moves with payload_kg 0: set the payload
+HINGE_MAX = 0.03  # m: the most the hinge is moved from ICP's; further, ICP is wrong: stop
+FIRST_DEG = 2.0  # deg: the first chunk, short: the force rises fast if the hinge is far off
+PROBE = 0.0002  # m: the knob moved this far out and in along u to measure the stiffness; up to
+PROBE_MAX = 0.002  # m, doubled until the force changes by PROBE_FORCE
+PROBE_FORCE = 8.0  # N
+STIFF = (2e3, 5e5)  # N/m: the stiffness measured is held within these (2 N/mm .. 500 N/mm)
+RETRIES = 3  # force stops in a row while opening the door, each refitting the hinge, then give up
+POLL = 0.05  # s between looks at the robot during a watched move
+START_WAIT = 30.0  # s: a watched path not begun by then is an error (the server checks it first)
 MAX_OPEN = 90.0  # deg: the door is pulled this far before the fingers let go
 LEAVE = 0.12  # m straight out of the knob after letting go
 SPEED, SLOW = 0.6, 0.12  # rad/s: free moves, moves in contact
-# IK seeds, from mujoco_cell.knob_plan's search: the arm shape that keeps the most clearance
-# through the grip, the turn and the whole swing
-GRIP_SEED = [0.82, -0.29, 0.43, -3.27, 0.58, 0.0]
+# IK seed: the arm shape of the real grip (slot 10.12., deg 49.58 -27.27 45.54 160.71 31.47
+# 3.64). From it the swing passes the wrist's singularity as the robot did (joint 5 down to ~2.5
+# deg near 42 deg, joints 4 and 6 turning half a turn by 80 deg)
+GRIP_SEED = [float(v) for v in np.radians([49.58, -27.27, 45.54, 160.71, 31.47, 3.64])]
+# the far look's arm shape on the robot (slot 10.12., deg; the camera where it really is)
+FAR_SEED = [float(v) for v in np.radians([36.86, -29.65, 45.61, 166.52, 25.05, -93.08])]
 ROLL = 1.0  # +1: the fingers close along the bar's width one way, -1: the other
 # --- perception
 SCALE_TOL = 0.15  # the disc's size may be this far off what its distance predicts
@@ -132,8 +233,14 @@ def nominal_disc(cell: DoorCell) -> np.ndarray:
 
 
 def grip_mm(angle: float = APPROACH) -> float:
-    """The width the fingers stop at: the bar's, closed on at ``angle`` (the way in's slant)."""
-    return 1000 * (BAR_W * np.cos(angle) + BAR_D * np.sin(angle))
+    """The real gap the fingers stop at: the bar's, closed on at ``angle`` (the way in's slant).
+    Its long edges are round (a box between two cylinders, ``BAR_D`` across)."""
+    return 1000 * ((BAR_W - BAR_D) * np.cos(angle) + BAR_D)
+
+
+def reading_mm(angle: float = APPROACH) -> float:
+    """What the server reports when the fingers hold the bar: ``grip_mm`` + ``READING_MM``."""
+    return grip_mm(angle) + READING_MM
 
 
 def front(cell: DoorCell, deg: float = 0.0) -> np.ndarray:
@@ -213,9 +320,9 @@ def door_motion(cell: DoorCell, deg: float) -> np.ndarray:
 # ---------------------------------------------------------------- the planner's scene
 
 # the 2FG7 for a planner (MoveIt), tool0 frame: mujoco_cell.world.TWOFG_*; the fingers open
-TWOFG_BODY = (0.090, 0.071, 0.105)
-TWOFG_FINGER = (0.008, 0.018, 0.039)
-TWOFG_OPEN = 0.039
+TWOFG_FINGER = (0.008, 0.018, 0.045)
+TWOFG_BODY = (0.090, 0.071, TIPS - TWOFG_FINGER[2])
+TWOFG_OPEN = (71.0 - READING_MM) / 1000  # the server's widest, 71 mm
 DOOR_EDGE = 0.6051  # door frame x: the CAD's rocker knob sticks out past here, our lock hasn't one
 
 
@@ -280,7 +387,8 @@ def ray_plane(u: float, v: float, k: dict, t_base_cam, n, d: float):
 
 def find_disc(color: np.ndarray, uv, r_px: float, half: int) -> dict | None:
     """
-    The white disc near pixel ``uv``, about ``r_px`` in radius, searched ``half`` px either side.
+    The bright disc (the key cylinder) near pixel ``uv``, about ``r_px`` in radius, searched
+    ``half`` px either side.
     OpenCV: ``HoughCircles`` (radius 0.7-1.3 ``r_px``) gives the candidates, bright inside; the
     best fits the expected radius and lies nearest ``uv``. Its centre is then refined to a fraction
     of a pixel by an ellipse (``fitEllipse``) fitted to the disc's outline (at a slant it is an
@@ -393,7 +501,7 @@ def look(frame: dict, cell: DoorCell, guess, t_flange_cam=None) -> Look:
     half = int(k["fx"] * ROI / s0)
     disc = find_disc(np.asarray(frame["color"]), uv, r_px, half)
     if disc is None:
-        raise DoorError(f"no white disc within {ROI * 100:g} cm of where the knob should be "
+        raise DoorError(f"no bright disc within {ROI * 100:g} cm of where the knob should be "
                         f"(pixel {uv.round()})")  # fmt: skip
     p, s, ray = ray_plane(disc["u"], disc["v"], k, t_bc, n, d_face)
     view = float(np.arccos(min(1.0, abs(float(np.dot(n, ray))))))
@@ -505,14 +613,16 @@ class Plan:
     angles: list[float]  # the door's angle at each swing waypoint
     leave: list[list[float]]  # straight out of the knob after letting go
     tcp: dict  # base-frame TCP positions: "pre", "grip" (logs, the 3D view)
+    how: str = "along its axis"  # the way in: "along its axis" or "up along the bar"
 
 
 def plan(cell: DoorCell, disc, along, seed=None, end_deg: float = MAX_OPEN,
-         roll: float = ROLL, angle: float = APPROACH) -> Plan:  # fmt: skip
+         roll: float = ROLL, angle: float = APPROACH, whole: bool = True) -> Plan:  # fmt: skip
     """
     The grip, the turn, the swing and the way out, for the knob's disc at ``disc`` with the bar
     along ``along`` (base frame; from a look), the door's hinge from ``cell``. Each move continues
-    from the one before (the arm keeps its shape); ``DoorError`` where it can't.
+    from the one before (the arm keeps its shape); ``DoorError`` where it can't. ``whole``
+    False: only the way in (the rest empty).
     """
     n, _, _ = door_plane(cell)
     a = np.asarray(along, float)
@@ -521,19 +631,30 @@ def plan(cell: DoorCell, disc, along, seed=None, end_deg: float = MAX_OPEN,
     close = np.cross(a, way)  # across the bar: the fingers close on its sides
     grip = grip_point(disc, n)
     t_grip = tool_pose(grip, way, roll * close)
-    t_pre = tool_pose(grip + (PRE + BAR_D / 2) * way, way, roll * close)
-    pre = _solve(t_pre, seed or GRIP_SEED, "in front of the knob")
-    approach = _chain(line(t_pre, t_grip), pre, "in to the knob")
-    turns = [about(axis, n, s) @ t_grip for s in np.r_[np.arange(TURN_STEP, TURN, TURN_STEP), TURN]]
+    try:  # straight in along the axis
+        t_pre = tool_pose(grip + (PRE + BAR_D / 2) * way, way, roll * close)
+        pre = _solve(t_pre, seed or GRIP_SEED, "in front of the knob")
+        approach = _chain(line(t_pre, t_grip), pre, "in to the knob")
+        how = "along its axis"
+    except DoorError:  # out of reach: onto the bar along its length, from below, square
+        t_pre = t_grip.copy()
+        t_pre[:3, 3] -= SLIDE * a
+        pre = _solve(t_pre, seed or GRIP_SEED, "below the knob")
+        approach = _chain(line(t_pre, t_grip), pre, "up onto the knob")
+        how = "up along the bar"
+    if not whole:
+        return Plan(pre, approach, [], [], [], [], {"pre": t_pre[:3, 3], "grip": grip}, how)
+    steps = np.r_[np.arange(TURN_STEP, abs(TURN), TURN_STEP), abs(TURN)] * np.sign(TURN)
+    turns = [about(axis, n, s) @ t_grip for s in steps]  # all the way: the end stop comes first
     turn = _chain(turns, approach[-1], "turning the knob")
     held = turns[-1]
-    angles = [float(x) for x in np.r_[np.arange(SWING_STEP, end_deg, SWING_STEP), end_deg]]
-    swing = _chain([door_motion(cell, x) @ held for x in angles], turn[-1], "opening the door")
+    swing, angles = arc(cell, held, 0.0, end_deg, turn[-1])
     out = door_motion(cell, end_deg) @ held
     away = out.copy()
     away[:3, 3] -= LEAVE * out[:3, 2]  # back along the gripper's axis
     leave = _chain(line(out, away), swing[-1], "off the knob")
-    return Plan(pre, approach, turn, swing, angles, leave, {"pre": t_pre[:3, 3], "grip": grip})
+    return Plan(pre, approach, turn, swing, angles, leave, {"pre": t_pre[:3, 3], "grip": grip},
+                how)  # fmt: skip
 
 
 # ---------------------------------------------------------------- running
@@ -541,6 +662,353 @@ def plan(cell: DoorCell, disc, along, seed=None, end_deg: float = MAX_OPEN,
 
 def _path(hw, joints, speed: float, what: str) -> None:
     _check(hw.move_path([list(map(float, q)) for q in joints], speed=speed), what)
+
+
+class ForceStopError(DoorError):
+    """A watched move stopped because the force (or torque) changed by more than its limit."""
+
+    def __init__(self, what: str, change: float, unit: str = "N"):
+        word = "force" if unit == "N" else "torque"
+        super().__init__(f"{what}: stopped, the {word} changed by {change:.1f} {unit}")
+        self.change = change
+
+
+def _force(hw) -> np.ndarray | None:
+    """The robot's force and torque estimate (N, N m; base frame), if the server sends it."""
+    f = hw.state().get("tcp_force")
+    return None if f is None else np.asarray(f[:6], float)
+
+
+def _still(hw, sec: float = 1.0, timeout: float = 10.0) -> None:
+    """Wait until no joint has moved more than 0.02 deg for ``sec``."""
+    last, since, t0 = np.asarray(hw.joints()), time.monotonic(), time.monotonic()
+    while time.monotonic() - since < sec and time.monotonic() - t0 < timeout:
+        time.sleep(POLL)
+        q = np.asarray(hw.joints())
+        if np.abs(q - last).max() > np.radians(0.02):
+            last, since = q, time.monotonic()
+
+
+def _watched(hw, joints, speed: float, what: str, limit: float, f0=None, check=None) -> float:
+    """
+    ``move_path`` watched as on the robot (REAL 10.12.): stopped (``hw.stop``, ``ForceStopError``)
+    when the force changes by more than ``limit`` N from ``f0`` (default: its start), or when
+    ``check(state, force - f0)`` says so (returns ``(value, unit)``; ``None``: go on), an error
+    on a safety stop or a failed motion. The server's "not_started" for a path the arm did run
+    (it happened) is waited out: the caller measures where the arm is. Returns the peak change.
+    """
+    f0 = _force(hw) if f0 is None else f0
+    peak, t0, began = 0.0, time.monotonic(), False
+    end = np.asarray(joints[-1], float)
+    r = hw.move_path([list(map(float, q)) for q in joints], speed=speed, wait=False)
+    while True:
+        s = hw.state()
+        began = began or bool(s.get("busy"))
+        f = s.get("tcp_force")
+        if f0 is not None and f is not None:
+            df = np.asarray(f[:6], float) - f0[: len(f[:6])]
+            change = float(np.linalg.norm(df[:3]))
+            peak = max(peak, change)
+            stop = (change, "N") if change > limit else check(s, df) if check else None
+            if stop is not None:
+                hw.stop()
+                _still(hw, 0.5)
+                raise ForceStopError(what, *stop)
+        if s.get("safety_status_name", "NORMAL") != "NORMAL":
+            raise DoorError(f"{what}: safety {s['safety_status_name']}")
+        # done only once seen moving, or there: till the server takes the path (it checks it
+        # first: seconds for a long one), /api/motion still holds the last move's "arrived"
+        there = float(np.abs(np.asarray(s.get("joints", end), float) - end).max()) < 1e-3
+        if not s.get("busy") and (began or there):
+            m = hw.motion() or r or {}
+            status = m.get("status")
+            if status in ("arrived", "done"):
+                return peak
+            if status == "failed" and m.get("reason") == "not_started":
+                log.warning("%s: the server says not_started; waiting till the arm is still", what)
+                _still(hw)
+                return peak
+            if status not in (None, "running", "moving", "started"):
+                raise DoorError(f"{what}: {status} {m.get('reason')}")
+        elif not began and time.monotonic() - t0 > START_WAIT:
+            m = hw.motion() or {}
+            if m.get("status") == "failed" and m.get("reason") == "not_started":
+                log.warning("%s: not_started and not moving: the caller replans", what)
+                _still(hw)
+                return peak
+            if m.get("status") == "failed":  # refused: it says why
+                raise DoorError(f"{what}: {m.get('status')} {m.get('reason')}")
+            raise DoorError(f"{what}: the path didn't start within {START_WAIT:g} s")
+        time.sleep(POLL)
+
+
+class EndStop:
+    """
+    ``_watched``'s check for the knob's turn: the torque about its axis ``n`` against how far the
+    flange has turned from ``t_grip`` about it. Over ``TURN_TREND`` the trend (a line) is fitted;
+    past it, the end stop is the torque ``TURN_TORQUE`` above that line. Before, only a rise of
+    ``TURN_EARLY`` (the knob blocked).
+    """
+
+    def __init__(self, n, t_grip) -> None:
+        self.n, self.t_grip = np.asarray(n, float), np.asarray(t_grip, float)
+        self.seen: list[tuple[float, float]] = []  # (rad turned, N m)
+        self.line: tuple[float, float] | None = None
+
+    def turned(self, joints) -> float:
+        r = fk_matrix(joints)[:3, :3] @ self.t_grip[:3, :3].T
+        return float(matrix_to_rotvec(r) @ self.n) * np.sign(TURN)  # + the way it turns
+
+    def __call__(self, state: dict, df) -> tuple[float, str] | None:
+        if len(df) < 6:
+            return None
+        a, tau = self.turned(state["joints"]), float(df[3:6] @ self.n)
+        self.seen.append((a, tau))
+        if self.line is None:
+            fit = [(x, y) for x, y in self.seen if TURN_TREND[0] <= x <= TURN_TREND[1]]
+            if a > TURN_TREND[1] and len(fit) >= 3:
+                x, y = np.array(fit).T
+                slope, at0 = np.polyfit(x, y, 1)
+                self.line = (float(at0), float(slope))
+                log.info("the turn's torque trend: %+.2f N m per deg", np.radians(slope))
+            elif abs(tau) > TURN_EARLY:
+                return abs(tau), "N m"
+            return None
+        above = abs(tau - (self.line[0] + self.line[1] * a))
+        return (above, "N m above the trend") if above > TURN_TORQUE else None
+
+
+def _hinge(cell: DoorCell) -> np.ndarray:
+    """The hinge's axis (unit, base frame), turning the door open."""
+    v = matrix_to_rotvec(door_motion(cell, 1.0)[:3, :3])
+    return v / np.linalg.norm(v)
+
+
+def door_deg(cell: DoorCell, t_shut, t_now) -> float:
+    """The door's angle from where the gripper really is: the flange's turn about the hinge
+    since it held the shut door (``t_shut``). REAL: counting the moves sent goes wrong (the server
+    once said a chunk hadn't started that the arm had run)."""
+    r = np.asarray(t_now)[:3, :3] @ np.asarray(t_shut)[:3, :3].T
+    return float(np.degrees(matrix_to_rotvec(r) @ _hinge(cell)))
+
+
+def near_look(cell: DoorCell, disc, t_fc, seed) -> tuple[list[float], bool]:
+    """The near look's joints: square to the knob, ``NEAR_SQUARE`` out, if in reach (``True``);
+    else slanted as the far look, ``NEAR`` out (``False``)."""
+    n, _, up = door_plane(cell)
+    try:
+        return _solve(look_pose(disc, n, up, NEAR_SQUARE, t_fc), seed, "the near look"), True
+    except DoorError:
+        return _solve(look_pose(disc, far_view(cell), up, NEAR, t_fc), seed, "the near look"), False
+
+
+def wrist_first(q) -> list[float]:
+    """Home with joint 4 already where ``q`` has it: on the way from home to the far look (joint
+    4 turns 257 deg) the forearm passes 1.5 cm from wrist 2 in one joint move, 1.8 via this."""
+    return [*HOME[:3], float(q[3]), *HOME[4:]]
+
+
+def _flange(hw) -> np.ndarray:
+    return fk_matrix(hw.joints())
+
+
+def arc(cell: DoorCell, t_shut, a0: float, a1: float, seed) -> tuple[list, list[float]]:
+    """Joints along the door's arc from ``a0`` to ``a1`` deg, holding the knob where the flange
+    was at ``t_shut`` (the door shut): a waypoint every ``SWING_STEP``, more where the joints
+    would move more than ``JOINT_STEP`` between two (near the wrist's singularity, ~42 deg, the
+    wrist turns fast: in between, the gripper would leave the arc and strain the grip).
+    Returns the joints and the door's angle at each."""
+    out, angles, q, a = [], [], list(seed), a0
+    while a < a1 - 1e-6:
+        step = min(SWING_STEP, a1 - a)
+        while True:
+            nxt = _solve(door_motion(cell, a + step) @ t_shut, q, "opening the door")
+            jump = float(np.abs(np.subtract(nxt, q)).max())
+            if jump <= JOINT_STEP or step < 0.02:
+                break
+            step /= 2
+        if jump > 0.35:
+            raise DoorError(f"opening the door: the arm would flip at {a + step:.1f} deg")
+        out.append(q := nxt)
+        a += step
+        angles.append(a)
+    return out, angles
+
+
+class HingeFit:
+    """
+    Where the hinge really is, learnt from the force on the knob as the door opens: a shift of
+    the ICP hinge in the plane square to its axis. ``add`` takes the door's angle and the force
+    change since the door was shut (base frame, on the tool: ``tcp_force``), at the end of a
+    chunk planned about ``cell()``; ``cell()`` is then the cell with the hinge moved.
+
+    The planned arc about a hinge ``d`` off the true one runs ``g.d`` outside the door's, with
+    ``g = u(a) - u0``; the door pushes the knob back in: radial force ``f_r = -k g.d``. So each
+    chunk gives one equation ``g.d_true = g.d_used + f_r / k``; all of them, a least squares fit
+    held to the ICP hinge (weighed by ``HINGE_SIGMA`` against ``FORCE_SIGMA / k``). Near shut
+    ``g`` ~ 0: the first chunks count little. ``k``: ``stiffness``, measured (``probe``).
+    """
+
+    def __init__(self, cell: DoorCell, knob0) -> None:
+        self.ref, self.knob0 = cell, np.asarray(knob0, float)
+        self.axis = _hinge(cell)
+        e1 = np.cross(self.axis, [0.0, 0.0, 1.0] if abs(self.axis[2]) < 0.9 else [1.0, 0.0, 0.0])
+        e1 /= np.linalg.norm(e1)
+        self.basis = np.c_[e1, np.cross(self.axis, e1)]  # 3x2: the plane square to the axis
+        self.stiffness: float | None = None  # N/m
+        self.obs: list[tuple[np.ndarray, float, float]] = []  # (g, g.shift used, f_r)
+        self.shift = np.zeros(2)  # m, in ``basis``
+        self.seen: list[tuple[float, float]] = []  # (deg, radial N) per chunk
+
+    def offset(self) -> np.ndarray:
+        """The hinge's shift from ICP's (base frame, m)."""
+        return self.basis @ self.shift
+
+    def cell(self) -> DoorCell:
+        t = np.eye(4)
+        t[:3, 3] = self.offset()
+        return self.ref.moved(t)
+
+    def radial(self, deg: float) -> tuple[np.ndarray, np.ndarray]:
+        """``u0`` and ``u(deg)``: hinge -> knob, square to the axis, about the hinge now used."""
+        hinge = self.cell().hinge
+        r0 = self.knob0 - hinge
+        r0 -= (r0 @ self.axis) * self.axis
+        u0 = r0 / np.linalg.norm(r0)
+        return u0, rotvec_to_matrix(self.axis * np.radians(deg)) @ u0
+
+    def add(self, deg: float, force_change) -> float:
+        """A chunk's end: the door at ``deg``, the force change since shut. Refits if the
+        stiffness is known. Returns the radial force (N, + outwards)."""
+        u0, u = self.radial(deg)
+        f_r = float(np.asarray(force_change, float)[:3] @ u)
+        g = self.basis.T @ (u - u0)
+        self.obs.append((g, float(g @ self.shift), f_r))
+        self.seen.append((round(deg, 1), round(f_r, 1)))
+        self.fit()
+        return f_r
+
+    def fit(self) -> None:
+        if self.stiffness is None or not self.obs:
+            return
+        c = 1.0 / self.stiffness  # m/N
+        a = (c * FORCE_SIGMA / HINGE_SIGMA) ** 2 * np.eye(2)
+        b = np.zeros(2)
+        for g, used, f_r in self.obs:
+            a += np.outer(g, g)
+            b += g * (used + c * f_r)  # g.d_true = g.d_used - off_arc, off_arc = -c f_r
+        self.shift = np.linalg.solve(a, b)
+        if np.linalg.norm(self.shift) > HINGE_MAX:
+            off, most = 1000 * np.linalg.norm(self.shift), 1000 * HINGE_MAX
+            raise DoorError(f"opening the door: the force puts the hinge {off:.0f} mm from "
+                            f"where ICP has it, over {most:.0f}: is its pose wrong?")  # fmt: skip
+
+
+def probe(hw, fit: HingeFit, deg: float, speed: float) -> float:
+    """
+    The door's stiffness along ``u`` (hinge -> knob) at ``deg``, holding the knob: the knob moved
+    ``PROBE`` out and as far in, the force read still at each (doubled up to ``PROBE_MAX`` until
+    it changes by ``PROBE_FORCE``), back where it was. Sets ``fit.stiffness``; returns it (N/m).
+    """
+    u = fit.radial(deg)[1]
+    t0, q0 = _flange(hw), hw.joints()
+    step = PROBE
+    while True:
+        got = []
+        for sign in (1.0, -1.0):
+            t = t0.copy()
+            t[:3, 3] += sign * step * u
+            _watched(hw, _chain([t], q0, "probing the door"), speed, "probing the door",
+                     FORCE_LIMIT)  # fmt: skip
+            f = _force_now(hw)
+            got.append(None if f is None else float(f[:3] @ u))
+        _watched(hw, [q0], speed, "probing the door", FORCE_LIMIT)
+        if None in got:
+            raise DoorError("probing the door: no tcp_force from the server")
+        change = got[1] - got[0]  # out -> pulled in (-), in -> pushed out (+)
+        log.info("probe +-%.1f mm: radial %s N", step * 1000, got)
+        if change >= PROBE_FORCE or step * 2 > PROBE_MAX:
+            break
+        step *= 2
+    k = float(np.clip(change / (2 * step), *STIFF))
+    log.info("the door's stiffness along the knob's radius: %.0f N/mm (%.1f N over +-%.1f mm)",
+             k / 1000, change, step * 1000)  # fmt: skip
+    fit.stiffness = k
+    fit.fit()
+    return k
+
+
+def _force_now(hw, n: int = 5) -> np.ndarray | None:
+    """``tcp_force`` averaged over ``n`` looks, the arm still."""
+    got = []
+    for _ in range(n):
+        f = _force(hw)
+        if f is not None:
+            got.append(f)
+        time.sleep(POLL)
+    return np.mean(got, axis=0) if got else None
+
+
+def touch(hw, disc, speed: float, closed: bool = True) -> float | None:
+    """
+    From in front of the knob (the gripper square to it): in along the gripper's axis until the
+    fingers meet something, back off till they just leave it. Returns how far past ``disc``
+    they met it (m, + deeper along the gripper's axis); the arm back where it started.
+    ``closed``: the fingers closed, on the disc's face (centred within 7.5 mm, or on the bar's
+    rounded edge and turning the knob: ``grasp`` checks first, with them open); nothing met
+    within ``TOUCH_OVER``: ``DoorError``. Open (as wide as they go): a finger on the bar's front
+    (the knob 7.5 to 37 mm off sideways), or the door's edge, astride the bar (~20 mm deeper:
+    the knob nearer than the plane has it; ``grasp`` tells them apart), or ``None``: nothing in
+    their way. The fingers open
+    after. (Where the knob is sideways isn't told by the torque: the lever is a few mm, the
+    torque some 0.1 N m, under what the robot measures well.)
+    """
+    q_pre = hw.joints()
+    t = _flange(hw)
+    z = t[:3, 2]  # the gripper's axis, into the knob
+    tip = t[:3, 3] + TIPS * z
+    s0 = float((np.asarray(disc) - tip) @ z)  # the fingertips -> the face, as thought
+    what = "the fingers closed" if closed else "the fingers open"
+
+    def at(s: float) -> np.ndarray:  # the flange with the tips ``s`` further in
+        out = t.copy()
+        out[:3, 3] += s * z
+        return out
+
+    _check(hw.gripper("close" if closed else "open"), what)
+    _path(hw, _chain(line(t, at(s0 - TOUCH_SHORT)), q_pre, "to the knob"), speed * 5, "to the knob")
+    q_near = hw.joints()
+    f0 = _force_now(hw)
+    if f0 is None:
+        raise DoorError("touching the knob: no tcp_force from the server")
+    slow_in = _chain(line(at(s0 - TOUCH_SHORT), at(s0 + TOUCH_OVER), 0.001), q_near, "to touch")
+    try:
+        _watched(hw, slow_in, TOUCH_SPEED, f"touching the knob, {what}", TOUCH_FORCE, f0=f0)
+        met = False
+    except ForceStopError:
+        met = True
+    if not met:
+        _path(hw, [q_near, q_pre], speed, "back from the knob")
+        _check(hw.gripper("open"), "gripper open")
+        if not closed:
+            log.info("touching, the fingers open: nothing in their way %.0f mm past the face",
+                     1000 * TOUCH_OVER)  # fmt: skip
+            return None
+        raise DoorError(f"touching the knob: nothing within {1000 * TOUCH_OVER:.0f} mm past where "
+                        f"the disc's face should be: the plane (ICP) is that far off?")  # fmt: skip
+    for _ in range(int(2 * (TOUCH_SHORT + TOUCH_OVER) / TOUCH_BACK)):  # off, till it lets go
+        f = _force_now(hw, 3)
+        if f is not None and np.linalg.norm(f[:3] - f0[:3]) < TOUCH_SEEN:
+            break
+        now = _flange(hw)
+        now[:3, 3] -= TOUCH_BACK * z
+        _path(hw, _chain([now], hw.joints(), "backing off"), TOUCH_SPEED, "backing off")
+    face = float((_flange(hw)[:3, 3] + TIPS * z - tip) @ z) - s0
+    _path(hw, _chain(line(_flange(hw), t), hw.joints(), "back from the knob"), speed,
+          "back from the knob")  # fmt: skip
+    _check(hw.gripper("open"), "gripper open")
+    log.info("touched, %s, %+.1f mm from where the disc's face was thought", what, 1000 * face)
+    return face
 
 
 def _see(hw, cell: DoorCell, guess, viz=None, seen=None) -> Look:
@@ -560,9 +1028,152 @@ def _see(hw, cell: DoorCell, guess, viz=None, seen=None) -> Look:
     return got
 
 
+def _in(hw, p: Plan, disc, speed: float) -> None:
+    """``p``'s way in, watched: fast to ``GRASP_SHORT`` short of the disc's face, then slow
+    (a finger meeting the bar stops before it presses hard)."""
+    if p.how != "along its axis":  # up along the bar: the fingers astride it all the way
+        _watched(hw, p.approach, speed, "up onto the knob", GRASP_FORCE)
+        return
+    t_pre, t_grip = fk_matrix(p.pre), fk_matrix(p.approach[-1])
+    z = t_pre[:3, 2]
+    t_near = t_pre.copy()
+    t_near[:3, 3] += ((np.asarray(disc) - t_pre[:3, 3] - TIPS * z) @ z - GRASP_SHORT) * z
+    a = _watched(hw, _chain(line(t_pre, t_near), p.pre, "in to the knob"), speed,
+                 "in to the knob", GRASP_FORCE)  # fmt: skip
+    b = _watched(hw, _chain(line(t_near, t_grip, 0.001), hw.joints(), "in to the knob"),
+                 TOUCH_SPEED, "onto the bar", GRASP_FORCE)  # fmt: skip
+    log.info("in to the knob: the force changed by %.1f N at most, the last %.0f mm %.1f N", a,
+             1000 * GRASP_SHORT, b)  # fmt: skip
+
+
+def in_reach(cell: DoorCell, disc, along, end_deg: float = MAX_OPEN) -> tuple[Plan, float]:
+    """The plan for the knob at ``disc``, or where there is none (the way in, or anywhere to
+    ``end_deg``, out of reach), the first of ``SHIFTS`` beside it (across the bar) along its
+    axis, and how far beside (m). The look may be that far off sideways (``grasp`` finds the
+    knob from there, and the door is planned again as it opens)."""
+    try:  # in reach (along its axis, or else up the bar from below): from there
+        return plan(cell, disc, along, end_deg=end_deg), 0.0
+    except DoorError as err:
+        why = err
+    a = np.asarray(along, float)
+    x = ROLL * np.cross(a, way_in(cell, a, APPROACH))  # the fingers close along it
+    x /= np.linalg.norm(x)
+    for shift in SHIFTS[1:]:  # the whole task, from beside: the way off the door, too
+        try:
+            q = plan(cell, np.asarray(disc) + shift * x, along, end_deg=end_deg)
+        except DoorError as err:
+            log.info("%+.0f mm beside: %s", 1000 * shift, err)
+            continue
+        if q.how == "along its axis":
+            log.info("out of reach where the look has it (%s); %+.0f mm beside isn't", why,
+                     1000 * shift)  # fmt: skip
+            return q, shift
+    raise why
+
+
+def grasp(hw, cell: DoorCell, disc, along, p: Plan, speed: float, out: dict | None = None,
+          start: float = 0.0) -> np.ndarray:  # fmt: skip
+    """
+    From ``p.pre`` (in front of the knob): in and grip the bar, centred across it whatever a
+    look's error sideways (the fingers close across it). Along the knob's axis, first a touch
+    with the fingers open: a finger on the bar's front (the knob 7.5 to 37 mm off), out and
+    again ``SEARCH`` beside it, one side then the other, then twice as far; nothing in their
+    way, the bar is between them: a touch with them closed (on the disc, near the middle) gives
+    the depth. In (watched), close; off-centre (the gap read wider than the bar's): open, move
+    sideways by half the excess, towards the side the force pushed the tool, and close again.
+    ``p`` is planned for ``start`` beside the disc (``in_reach``), the arm at ``p.pre``. Returns
+    the disc where the grip found it (base frame); ``DoorError`` when no grip.
+    """
+    out = {} if out is None else out
+    disc = np.asarray(disc, float)
+    x = fk_matrix(p.pre)[:3, 0]  # the fingers close along it: sideways across the bar
+    shift, z = start, fk_matrix(p.pre)[:3, 2]
+    if p.how == "along its axis":
+        blocked: dict[float, float] = {}  # shift -> how deep an open finger met something
+        for shift in (start, *(v for v in SHIFTS if v != start)):
+            if shift != start:
+                try:
+                    p = plan(cell, disc + shift * x, along, whole=False)
+                except DoorError as err:
+                    log.info("%+.0f mm beside: %s", 1000 * shift, err)
+                    continue
+                if p.how != "along its axis":
+                    log.info("%+.0f mm beside: out of reach along its axis", 1000 * shift)
+                    continue
+                log.info("trying %+.0f mm beside", 1000 * shift)
+                _path(hw, [hw.joints(), p.pre], speed, "beside the knob")
+            hit = touch(hw, disc + shift * x, speed, closed=False)
+            if hit is None:
+                break
+            log.info("the fingers open met something %+.0f mm beside, %+.1f mm deep", 1000 * shift,
+                     1000 * hit)  # fmt: skip
+            blocked[shift] = hit
+            deep = max(blocked, key=blocked.get)
+            if blocked[deep] - min(blocked.values()) > EDGE_DEEPER:  # there: the door's edge
+                log.info("%+.0f mm beside, that was the door's edge, the bar between the fingers "
+                         "(%.0f mm deeper than the bar's front)", 1000 * deep,
+                         1000 * (blocked[deep] - min(blocked.values())))  # fmt: skip
+                shift = deep
+                p = plan(cell, disc + shift * x, along, whole=False)
+                _path(hw, [hw.joints(), p.pre], speed, "in front of the knob")
+                break
+        else:
+            raise DoorError(f"in to the knob: a finger on the bar within {2000 * SEARCH:.0f} mm "
+                            f"either side of where the look has it: is it there?")  # fmt: skip
+        depth = touch(hw, disc + shift * x, speed)  # on the disc: within 7.5 mm of the middle
+        out["touch_mm"] = round(1000 * depth, 1)
+        disc = disc + depth * z
+        p = plan(cell, disc + shift * x, along, whole=False)
+        _path(hw, [hw.joints(), p.pre], speed, "in front of the knob")
+    else:
+        log.warning("the knob's depth and side not touched (the way in is %s)", p.how)
+    _in(hw, p, disc + shift * x, speed)
+    want = reading_mm()
+    last = None  # (the gap read, the side moved) the close before
+    for tries in range(CENTRE_TRIES + 1):
+        f0 = _force_now(hw, 3)
+        g = _check(hw.gripper("close", force_n=GRIP_FORCE), "grip")
+        width = g.get("width_mm")
+        out["grip_mm"] = width
+        if not g.get("grip_detected") or width is None or width < want - GRIP_TOL_MM:
+            _check(hw.gripper("open"), "gripper open")
+            _path(hw, _chain(line(_flange(hw), fk_matrix(p.pre)), hw.joints(), "out"), speed,
+                  "out of the knob")  # fmt: skip
+            raise DoorError(f"no grip on the bar: {width} mm read, {want:.1f} expected "
+                            f"({grip_mm():.1f} real + {READING_MM:g} the server adds)")  # fmt: skip
+        off = (width - want) / 2000  # m, either side
+        if width - want <= GRIP_TOL_MM:
+            break
+        f1 = _force_now(hw, 3)
+        push = None if f0 is None or f1 is None else float((f1 - f0)[:3] @ x)
+        if push is not None and abs(push) > SIDE_FORCE:  # the tool pushed towards the bar
+            side, why = float(np.sign(push)), f"the force {push:+.0f} N"
+        elif last is not None:  # wider than before: the wrong way
+            side = last[1] if width < last[0] else -last[1]
+            why = "the gap against the last"
+        else:
+            side, why = 1.0, "a guess"
+        log.info("gripped %.1f mm off-centre (%.1f mm read, %.1f expected): %+.0f, by %s",
+                 1000 * off, width, want, side, why)  # fmt: skip
+        if tries == CENTRE_TRIES:
+            _check(hw.gripper("open"), "gripper open")
+            raise DoorError(f"the grip still {1000 * off:.1f} mm off-centre after {tries} moves")
+        last = (width, side)
+        _check(hw.gripper("open"), "gripper open")
+        t = _flange(hw)
+        to = t.copy()
+        to[:3, 3] += side * off * x
+        _path(hw, _chain(line(t, to, 0.002), hw.joints(), "sideways"), speed, "centring on the bar")
+        shift += side * off
+    out["grip_shift_mm"] = round(1000 * shift, 1)
+    log.info("gripped: %.1f mm read, %.1f mm real, %+.1f mm sideways of the look", width,
+             width - READING_MM, 1000 * shift)  # fmt: skip
+    return np.asarray(disc, float) + shift * x
+
+
 def open_by_knob(hw, cell: DoorCell, *, cabinet=None, planner: Planner | None = None,
                  confirm=None, scale: float = 1.0, end_deg: float = MAX_OPEN,
-                 viz=None, seen=None) -> dict:  # fmt: skip
+                 viz=None, seen=None, adapt: bool = True) -> dict:  # fmt: skip
     """
     Run it on ``hw`` (``HardwareClient``, or anything with its methods). ``cell``: the CAD's
     poses; ``cabinet`` (4x4): where the cabinet really is, if known (the door's plane comes from
@@ -570,8 +1181,9 @@ def open_by_knob(hw, cell: DoorCell, *, cabinet=None, planner: Planner | None = 
     module's lines and arcs either way. ``confirm(step)``: called before each step, may raise to
     stop. ``seen(frame, guess, look, why)``: called with each look's frame and what was found in
     it (``look`` ``None``: nothing, ``why``), e.g. to show it (``annotate``). ``scale``: speed
-    factor (new motions: 0.1, then 0.5, then 1). Returns what it saw and did: the two looks, the
-    grip width, the door's angle.
+    factor (new motions: 0.1, then 0.5, then 1). ``adapt``: correct the hinge from the force as
+    the door opens (``HingeFit``). Returns what it saw and did: the two looks, the grip width,
+    the door's angle, the force, the hinge's correction.
     """
     if not 0 < scale <= 1:
         raise DoorError(f"speed scale {scale} must be in (0, 1]")
@@ -594,14 +1206,19 @@ def open_by_knob(hw, cell: DoorCell, *, cabinet=None, planner: Planner | None = 
     # 1. far look: where the CAD has the knob
     guess = nominal_disc(cell)
     t_fc = _hand_eye(hw)
-    q_far = _solve(look_pose(guess, far_view(cell), up, FAR, t_fc), GRIP_SEED, "the far look")
+    q_far = _solve(look_pose(guess, far_view(cell), up, FAR, t_fc), FAR_SEED, "the far look")
     confirm("to the far look")
-    _go(hw, planner, q_far, 0.0, fast, "far look")
+    if planner is None:  # a joint move: the wrist turned first, at home (clear of the arm)
+        _path(hw, [wrist_first(q_far), q_far], fast, "far look")
+    else:
+        _go(hw, planner, q_far, 0.0, fast, "far look")
     far = _see(hw, cell, guess, viz, seen)
     out["far"] = far.disc.tolist()
 
-    # 2. near look: in front of what the far look found
-    q_near = _solve(look_pose(far.disc, n, up, NEAR, t_fc), q_far, "the near look")
+    # 2. near look: closer, in front of what the far look found, slanted as the far one
+    q_near, square = near_look(cell, far.disc, t_fc, q_far)
+    log.info("near look: %s", "square, %g cm" % (NEAR_SQUARE * 100) if square else
+             "slanted, %g cm (square is out of reach)" % (NEAR * 100))  # fmt: skip
     confirm("to the near look")
     _go(hw, planner, q_near, 0.0, fast, "near look")
     near = _see(hw, cell, far.disc, viz, seen)
@@ -615,47 +1232,115 @@ def open_by_knob(hw, cell: DoorCell, *, cabinet=None, planner: Planner | None = 
     out["near"], out["looks_apart_mm"] = near.disc.tolist(), round(jump * 1000, 1)
     out["bar_deg_off_up"] = round(float(np.degrees(np.arccos(near.along @ up))), 1)
 
-    # 3. everything in contact, solved before the fingers touch
-    p = plan(cell, near.disc, near.along, end_deg=end_deg)
+    # 3. in and grip: solved (and the whole task checked) before the fingers touch
+    p, start = in_reach(cell, near.disc, near.along, end_deg)
+    out["way_in"] = p.how
+    log.info("the gripper square to the knob, in %s", p.how)
     confirm("in front of the knob")
     _go(hw, planner, p.pre, 0.0, fast, "in front of the knob")
-    confirm("in to the knob")
-    _path(hw, p.approach, slow, "in to the knob")
-    confirm("grip it")
-    g = _check(hw.gripper("close", force_n=GRIP_FORCE), "grip")
-    width = g.get("width_mm")
-    out["grip_mm"] = width
-    if not g.get("grip_detected") or width is None or abs(width - grip_mm()) > GRIP_TOL_MM:
-        _check(hw.gripper("open"), "gripper open")
-        _path(hw, p.approach[::-1][1:] + [p.pre], slow, "out of the knob")
-        raise DoorError(f"no grip on the bar: {width} mm, {grip_mm():.1f} expected")
+    confirm(
+        f"in to the knob, {p.how}: touch it with the fingers open, then closed, then grip it "
+        f"(centred by the gap and the force)"
+    )
+    disc = grasp(hw, cell, near.disc, near.along, p, slow, out, start)
 
-    # 4. turn it: the latch releases
-    confirm(f"turn the knob {np.degrees(TURN):.0f} deg")
-    _path(hw, p.turn, slow, "turning the knob")
+    # 4. turn it clockwise till it opens: a degree at a time, until its end stop (the force)
+    confirm(f"turn the knob up to {np.degrees(TURN):.0f} deg, stopping at its end stop")
+    axis = disc - H_FACE * n  # where the grip found it
+    t_grip = _flange(hw)
+    steps = np.r_[np.arange(TURN_STEP, abs(TURN), TURN_STEP), abs(TURN)] * np.sign(TURN)
+    turn = _chain([about(axis, n, s) @ t_grip for s in steps], hw.joints(), "turning the knob")
+    try:  # one path, watched as it goes: the force rises at the end stop
+        _watched(hw, turn, TURN_SPEED * scale, "turning the knob", TURN_FORCE,
+                 check=EndStop(n, t_grip))  # fmt: skip
+    except ForceStopError as err:  # at the end stop: back off a little, not to strain the grip
+        log.info("the knob's end stop: %s; easing off %.1f deg", err, np.degrees(EASE))
+        t = _flange(hw)
+        back = about(axis, n, -np.sign(TURN) * EASE) @ t
+        _path(hw, _chain([back], hw.joints(), "easing off"),
+              TURN_SPEED * scale, "easing off the end stop")  # fmt: skip
+    t_shut = _flange(hw)  # holding the knob, the door shut
+    turned = float(matrix_to_rotvec(t_shut[:3, :3] @ t_grip[:3, :3].T) @ n)
+    out["turned_deg"] = round(float(np.degrees(turned)), 1)
+    log.info("turned the knob %.1f deg", np.degrees(turned))
+    if turned * np.sign(TURN) < TURN_MIN:
+        raise DoorError(f"the knob turned only {np.degrees(turned):.1f} deg: blocked? Holding "
+                        f"it: open the gripper by hand")  # fmt: skip
     truth = dt._truth(hw)
     if truth is not None:
-        log.info("knob %.0f deg, latched: %s (sim only: the truth)", truth["knob_deg"],
+        log.info("knob %.1f deg, latched: %s (sim only: the truth)", truth["knob_deg"],
                  truth["locked"])  # fmt: skip
         if truth["locked"]:
             raise DoorError("the latch didn't release (sim only: the truth); holding the knob")
 
-    # 5. pull the door open, holding the knob to the end: it lets go only there
+    # 5. pull the door open, holding the knob to the end: it lets go only there. Chunk by chunk,
+    # each planned from where the arm is, the door's angle from the gripper's pose
     confirm(f"pull the door open to {end_deg:g} deg, holding the knob")
-    for i in range(0, len(p.swing), CHUNK):
-        _path(hw, p.swing[i : i + CHUNK], slow, "opening the door")
+    held, regripped, a = out["grip_mm"], False, 0.0
+    f_shut = _force_now(hw)  # the force holding the shut door: changes are measured from it
+    fit = HingeFit(cell, t_shut[:3, 3] + TCP_Z * t_shut[:3, 2])
+    out["force_peaks"] = []
+    stops = 0
+    while a < end_deg - SWING_STEP / 2:
+        nxt = min(a + (CHUNK_DEG if a > 0 or not adapt else FIRST_DEG), end_deg)
+        path, _ = arc(fit.cell() if adapt else cell, t_shut, a, nxt, hw.joints())
+        try:
+            peak = _watched(hw, path, slow, "opening the door", FORCE_LIMIT)
+            stops = 0
+        except ForceStopError as err:  # the hinge further off than thought: refit, go on
+            stops += 1
+            if not adapt or stops > RETRIES or fit.stiffness is None:
+                raise
+            log.warning("%s: refitting the hinge (%d of %d)", err, stops, RETRIES)
+            peak = err.change
+        out["force_peaks"].append(round(peak, 1))
+        a = door_deg(cell, t_shut, _flange(hw))
+        if adapt and fit.stiffness is None and f_shut is not None:
+            out["stiffness_n_mm"] = round(probe(hw, fit, a, slow) / 1000, 1)
+        f = _force_now(hw) if f_shut is not None else None
+        radial = ""
+        if f is not None:
+            if adapt:
+                f_r = fit.add(a, f - f_shut)
+            else:
+                f_r = float((f - f_shut)[:3] @ fit.radial(a)[1])
+                fit.seen.append((round(a, 1), round(f_r, 1)))
+            radial = f", radial {f_r:+.0f} N, hinge moved {np.round(1000 * fit.offset(), 1)} mm"
+        g = hw.gripper_state()
         truth = dt._truth(hw)
-        log.info("door: %.0f deg planned%s", p.angles[min(i + CHUNK, len(p.angles)) - 1],
-                 f", {truth['deg']:.1f} true (sim only)" if truth else "")  # fmt: skip
-    out["open_deg"] = p.angles[-1]
+        log.info("door %.1f deg (from the gripper), force change up to %.0f N%s, grip %s %.1f mm%s",
+                 a, peak, radial, g.get("grip_detected"), g.get("width_mm") or 0,
+                 f"; {truth['deg']:.1f} deg true (sim only)" if truth else "")  # fmt: skip
+        if not g.get("grip_detected"):
+            out["open_deg"] = round(a, 1)
+            _check(hw.gripper("open"), "gripper open")
+            t = _flange(hw)
+            away = t.copy()
+            away[:3, 3] -= LEAVE * t[:3, 2]
+            _path(hw, _chain(line(t, away), hw.joints(), "off the knob"), slow, "off the knob")
+            raise DoorError(f"lost the knob at {a:.1f} deg: the door stays there")
+        if g["width_mm"] < held - SLIP_MM:
+            if regripped:
+                log.warning("the knob slips again (%.1f mm): going on, watching", g["width_mm"])
+            else:
+                log.warning("the knob slips (%.1f mm, gripped at %.1f): squeezing with %d N",
+                            g["width_mm"], held, REGRIP_FORCE)  # fmt: skip
+                g = _check(hw.gripper("close", force_n=REGRIP_FORCE), "grip again")
+                held, regripped = g.get("width_mm") or held, True
+    out["open_deg"] = round(a, 1)
+    out["radial_n"], out["hinge_mm"] = fit.seen, np.round(1000 * fit.offset(), 1).tolist()
     _check(hw.gripper("open"), "let go")
     confirm("straight out of the knob")
-    _path(hw, p.leave, slow, "off the knob")
+    t = _flange(hw)
+    away = t.copy()
+    away[:3, 3] -= LEAVE * t[:3, 2]  # back along the gripper's axis
+    leave = _chain(line(t, away), hw.joints(), "off the knob")
+    _path(hw, leave, slow, "off the knob")
     confirm("home")
     if planner is not None:
         _go(hw, planner, HOME, end_deg, fast, "home")
     else:
-        q = p.leave[-1]
+        q = leave[-1]
         _path(hw, [[q[0], *dt.FOLD, q[5]], [0.0, *dt.FOLD, 0.0], HOME], fast, "fold in, home")
     truth = dt._truth(hw)
     if truth:

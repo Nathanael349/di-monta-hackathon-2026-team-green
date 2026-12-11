@@ -85,14 +85,16 @@ def cKDTree(points):  # noqa: N802 (scipy's name)
 # ---------------------------------------------------------------- the camera
 
 
-# our hand-eye calibration of the wrist D455 (slot 8.12., OpenCV camera frame: x right, y down,
+# our hand-eye calibration of the wrist D455 (OpenCV camera frame: x right, y down,
 # z forward), the last resort when neither the server nor data/hand_eye.json has one. The same as
 # mujoco_cell.world.T_FLANGE_CAM (a test checks)
+# slot 10.12.: ChArUco 24 mm (printed at 96 %), 18 views, 0.79 px rms bundle-adjusted
+# (data/session_20261210). The 8.12. one before it was 7.8 deg off. mujoco_cell.world: the same
 CALIBRATED_T_FLANGE_CAM = np.array(
     [
-        [-0.01723, -0.98798, -0.15360, -0.07633],
-        [0.99983, -0.01593, -0.00969, 0.01200],
-        [0.00712, -0.15374, 0.98809, 0.01215],
+        [-0.01459, -0.99973, -0.01826, -0.07482],
+        [0.99989, -0.01458, -0.00056, 0.01122],
+        [0.00029, -0.01826, 0.99983, 0.01286],
         [0.0, 0.0, 0.0, 1.0],
     ]
 )
@@ -110,7 +112,7 @@ def hand_eye_source(frame: dict) -> tuple[np.ndarray, str]:
         return np.asarray(frame["extrinsics"], float), "the server (extrinsics)"
     if HAND_EYE.exists():
         return np.asarray(json.loads(HAND_EYE.read_text())["extrinsics"], float), str(HAND_EYE)
-    return CALIBRATED_T_FLANGE_CAM.copy(), "our slot-8.12 calibration (cabinet.py)"
+    return CALIBRATED_T_FLANGE_CAM.copy(), "our slot-10.12 calibration (cabinet.py)"
 
 
 def frame_flange(frame: dict) -> np.ndarray:

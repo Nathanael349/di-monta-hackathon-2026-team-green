@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -23,6 +25,19 @@ def small_frame() -> dict:
 def test_posture_matrix_roundtrip():
     posture = [0.1, -0.2, 0.3, 0.4, -1.2, 2.0]
     assert np.allclose(geometry.matrix_to_posture(geometry.posture_to_matrix(posture)), posture)
+
+
+@pytest.mark.parametrize("deg", [0, 1e-4, 30, 89.9, 90, 135, 179, 179.96, 179.9999, 180])
+def test_rotation_vectors_round_trip_up_to_half_a_turn(deg):
+    """Near 180 deg the rotation's skew part is noise over sin ~ 0: a square look at the knob is
+    179.96 deg about the base, and came back 72 deg (the arm sent to look past the knob)."""
+    rng = np.random.default_rng(int(deg * 1000))
+    for _ in range(20):
+        axis = rng.normal(size=3)
+        axis /= np.linalg.norm(axis)
+        r = geometry.rotvec_to_matrix(axis * np.radians(deg))
+        back = geometry.rotvec_to_matrix(geometry.matrix_to_rotvec(r))
+        assert np.abs(back - r).max() < 1e-7
 
 
 def test_fk_ik_roundtrip():
@@ -204,3 +219,28 @@ def test_the_knob_tasks_moveit_scene_has_the_2fg7_the_lock_and_no_rocker():
     assert abs((shut.pos - knob.nominal_disc(cell)) @ n + knob.H_FACE / 2) < 1e-9
     radius = [np.linalg.norm((b.pos - cell.hinge)[:2]) for b in (shut, opened)]
     assert abs(radius[0] - radius[1]) < 1e-9  # round the hinge
+
+
+@pytest.mark.parametrize("name", ["far", "near"])
+def test_the_knob_detector_on_the_real_knob(name):
+    """The real D455 frames of the knob (slot 10.12., cropped): the silver key cylinder on the
+    black bar, 45 cm and 30 cm away, 24 and 31 deg slanted. The detector finds the disc where it
+    did on the robot (the grip that followed held the bar), and the bar upright."""
+    import json
+
+    import cv2
+
+    from team_solution import knob
+
+    here = Path(__file__).parent / "data/knob_real"
+    meta = json.loads((here / f"{name}.json").read_text())
+    color = cv2.cvtColor(cv2.imread(str(here / f"{name}.png")), cv2.COLOR_BGR2RGB)
+    frame = {"color": color, **meta}
+    cell = knob.DoorCell.load().moved(np.array(meta["cabinet"]))
+    then = np.array(meta["disc_found_then"])
+    got, why = knob.detect(frame, cell, knob.nominal_disc(cell))
+    assert got is not None, why
+    assert np.linalg.norm(got.disc - then) < 1e-3
+    _, _, up = knob.door_plane(cell)
+    assert got.along @ up > np.cos(np.radians(3))
+    assert knob.annotate(frame, cell, then, got).shape == color.shape

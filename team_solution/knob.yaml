@@ -1,9 +1,20 @@
-# The T-handle lock on the door's lock-side edge. Read by the knob task (team_solution/knob.py)
-# and the MuJoCo cell (mujoco_cell/world.py, `--knob`): change it when you measure the real one,
-# and both follow. mm. The handle is a T: a bar on a stem out of the edge, the stem (the knob's
-# axis) in the bar's middle, the white disc on the bar's front, on the axis.
-width_mm: 16.0          # the bar across: the 2FG7 closes on its sides
-length_mm: 55.0         # the bar along
-thickness_mm: 12.0      # the bar along the axis
-disc_height_mm: 24.0    # the white disc's face above the door's edge (the plane), along the axis
-disc_diameter_mm: 14.5  # the white disc (the key cylinder's face)
+# The T-handle lock on the door's lock-side edge, and the 2FG7 as mounted on the cell. Read by the
+# knob task (team_solution/knob.py) and the MuJoCo cell (mujoco_cell/world.py, `--knob`): change
+# it when you measure, and both follow. mm. The handle is a T: a black bar, rounded along its long
+# edges, on a stem out of the edge; the stem (the knob's axis) in the bar's middle, the lock's
+# silver key cylinder (the "disc") on the bar's front, on the axis.
+# REAL = measured on the cell, slot 10.12. (data/session_20261210/KNOB_GRASP.md)
+width_mm: 22.0          # REAL (calliper): the bar across, the 2FG7 closes on its sides
+length_mm: 55.0         # GUESS: the bar along
+thickness_mm: 8.0       # ESTIMATE: the bar along the axis. From the grip: 10.9 deg slanted, the
+                        # real gap was 21.8 mm, which a 22 mm bar with round edges of this
+                        # thickness gives (knob.grip_mm). Measure it
+disc_height_mm: 24.0    # GUESS: the key cylinder's face above the door's edge (the plane), along
+                        # the axis: the camera's ray meets the plane this far out. Measure it
+disc_diameter_mm: 14.5  # REAL: 14.1 mm seen from 30 cm (the detector's scale check uses it)
+
+# the 2FG7
+gripper_tips_mm: 160.0            # REAL: flange -> fingertips (its label: 16 + 99 + 45 mm)
+gripper_reading_offset_mm: 33.9   # REAL: the server's width_mm - the real gap (33.9 with the
+                                  # fingers touching): its range is set for fingers outwards,
+                                  # they are inwards. 0 once the organisers fix that
