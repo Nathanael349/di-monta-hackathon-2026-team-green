@@ -302,8 +302,8 @@ a T-Handle Cabinet Lock":
    and the D455 has no depth at 18 cm: the depth comes from the plane, so from ICP. 5 mm off and
    the fingers close on nothing. So, once the bar is between the open fingers, the fingers go in
    **closed**, slowly (0.02 rad/s), until the force rises 12 N: they have met the key cylinder's
-   face. They back off in 0.25 mm steps until the force is under 4 N; that is the face
-   (`knob.touch`). Then they go out, open, and in to grip at that depth: fast to 5 mm short of
+   face. They back off slowly (0.002 rad/s, one watched motion) and stop once the force is
+   under 4 N; that is the face (`knob.touch`, ~0.3 mm late). Then they go out, open, and in to grip at that depth: fast to 5 mm short of
    the face, then slowly, stopping at 15 N. On 10.12. the first approach found the knob the same
    way (it stopped on 32 N). The open touch comes first because the closed fingers are only
    16 mm wide. More than ~13 mm off, they land on the bar's rounded edge instead of the disc: a
@@ -348,8 +348,22 @@ a T-Handle Cabinet Lock":
    - Waypoints every 0.25°, and more where a joint would move over 1° between two. Between two
      waypoints the arm moves joint-linearly, off the door's arc, and pulls on the knob across
      it; finer waypoints keep the force flat. Near 45° the wrist passes its singularity (joint 5
-     down to ~1–2.5°, 135 waypoints, ~54 s for that chunk), as on the robot, and joints 4 and 6
-     turn half a turn by 80°.
+     down to ~1–2.5°, 135 waypoints), as on the robot, and joints 4 and 6 turn half a turn by
+     80°.
+   - **Every path is one timed motion** (`run_trajectory`, `knob._timing`), not `move_path`.
+     Without a blend, `move_path` stops at every waypoint, and the arc has one every 0.25°. The
+     path is timed along its length: from rest, up to the speed (the fastest joint at 0.12 rad/s
+     in contact, 0.6 free) at 0.5 rad/s², and back to rest. It is sampled every 20 ms and split
+     under the server's 60 s. Robot time on the plan's own paths:
+
+     | path | `move_path` (stops at each waypoint) | timed |
+     |---|---|---|
+     | the door, 0 → 90° (502 waypoints) | 150 s | 51 s |
+     | the turn, 15° | 5.7 s | 2.6 s |
+     | in to the grip | 4.3 s | 2.5 s |
+
+     **On the robot, `run_trajectory` needs the speed slider at 100 %** (409 otherwise). `--scale`
+     slows it through the times, so 0.1 is still 10 %.
    - Each move is watched: it stops on a 70 N force change from its start (changes, not values:
      the robot's estimate drifts ~30 N with `payload_kg` 0), on a safety stop or a failed motion.
      It counts as done only once the server has been seen busy with it, or the arm is at its
@@ -495,7 +509,10 @@ robot (`run_case(eye=...)`, `--eye`). The fingers touch the knob (its bar and ke
 cylinder): `set_fingers` moves their geoms, so the 2FG7 cell has MuJoCo's mid-phase off (it
 culls by each geom's box from the compile, where the fingers are open: closed, they went
 through the knob). `tcp_force` is the force on the tool (the weld's had the knob's sign: it
-only showed once the probe read the door pulling the wrong way).
+only showed once the probe read the door pulling the wrong way). After each frame the arm keeps its
+velocity: it was set to 0, and `tcp_force`, read from that state, showed a held door moving
+against a still tool, ~45 N at 3°/s (the weld's damping). With the stops at every waypoint it
+hid at 9–13 N; it showed once the door moved continuously.
 
 **The real frames.** `tests/data/knob_real/` has the robot's far and near looks at the knob
 (cropped). A test checks that the detector finds the disc there, where it did on the robot.

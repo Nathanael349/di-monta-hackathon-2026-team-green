@@ -72,7 +72,8 @@ sim so far. On the hardware PC:
    unless the organisers ask: it overwrites `hw_client.py` and `sim_hw.py`. Run `make check`.
    No credentials on that PC: pull over HTTPS, and type the token in when asked.
 2. Localise the cabinet (ICP) as usual and note `DX DY YAW` for `--cabinet`.
-3. Run the first try at 10 %, step by step, with someone at the e-stop, and keep the log:
+3. Put the pendant's speed slider at 100 % (`run_trajectory` refuses otherwise, 409; `--scale`
+   does the slowing). Run the first try at 10 %, step by step, with someone at the e-stop, and keep the log:
    ```bash
    make knob URL=http://localhost:8080 KNOB_ARGS="--confirm --scale 0.1 --open-deg 20 --cabinet DX DY YAW" 2>&1 | tee knob_10pct.log
    ```
@@ -140,7 +141,7 @@ RViz (`plan.rviz`) shows three things:
 - **Depth by touch** (`touch`). The square look can't see the knob's depth and the D455 has
   none at 18 cm: it came from ICP's plane, and 5 mm off the fingers closed on nothing. Going in
   along the axis, the closed fingers feel the key cylinder's face (slow, stop at 12 N, back off
-  in 0.25 mm steps until under 4 N), then out, open, grip at that depth. Not when sliding up from
+  slowly in one watched motion until under 4 N), then out, open, grip at that depth. Not when sliding up from
   below (the CAD cabinet position): there the depth is the plane's.
 - **Sideways by touch, centred by the gap** (`grasp`, `in_reach`). On 10.12. the looks were
   17 mm off across the bar. The steps:
@@ -174,9 +175,17 @@ RViz (`plan.rviz`) shows three things:
   the task turns ~9.0–10°.
 - **Door.** It opens in 5° chunks (`CHUNK_DEG`; the first 2°), each planned from the current
   joints (`arc`): waypoints every 0.25°, refined until no joint moves > 1° between two (near 45°
-  the wrist passes its singularity: J5 ≈ 1–2.5°, 135 waypoints, ~54 s; J4/J6 half a turn by 80°,
-  as on the robot). The door's angle is measured from the flange's turn about the hinge since the
-  grip (`door_deg`). Each move is `_watched`: a 70 N force change (changes only: the estimate
+  the wrist passes its singularity: J5 ≈ 1–2.5°, 135 waypoints; J4/J6 half a turn by 80°, as on
+  the robot). The door's angle is measured from the flange's turn about the hinge since the
+  grip (`door_deg`).
+- **Timed motions** (`_timing`). Every path is one `run_trajectory`: along its length, from rest
+  up to the speed at 0.5 rad/s² and back to rest, sampled every 20 ms, split under 60 s.
+  `move_path` without a blend stops at every waypoint: the door 0 → 90° goes from 150 s to 51 s
+  of robot time, the turn from 5.7 to 2.6 s, the way in from 4.3 to 2.5 s. On the robot it
+  needs the **speed slider at 100 %**; `--scale` slows it through the times. Watched as before
+  (`wait=False`, `stop()`). The planning compute (~30 s for the whole task's check, Python IK
+  with finite differences) is the next thing to speed up: a coarser check step was slower.
+- Each move is `_watched`: a 70 N force change (changes only: the estimate
   drifts with payload 0), a safety status other than NORMAL, a failed motion. It is done only
   once the server was seen busy with it or the arm is at its end: the server checks a long path
   first (seconds) and `/api/motion` meanwhile still says the last move "arrived" (taken for done,
@@ -204,7 +213,9 @@ RViz (`plan.rviz`) shows three things:
   D455 on tool0 (tips 160 mm), and a ceiling at 1.58 m (the server's limit is 1.6 m). The
   contact moves are checked by `make knob-plan`: cell ≥ 1.5 cm, fingertips ≥ 1 cm off the door
   (measured 1.5 cm), arm self ≥ 1.5 cm (1.8 cm at least).
-- **Sim physics.** The grip is a MuJoCo weld (`eq "grip"`), made only if the bar is really
+- **Sim physics.** The arm keeps its velocity after each frame; at 0, `tcp_force` read ~45 N of
+  weld damping on a door moving at 3°/s, hidden by the old stops. Door chunks now peak at
+  4–13 N with no error. The grip is a MuJoCo weld (`eq "grip"`), made only if the bar is really
   between the fingers and centred within 1 mm (`TWOFG_CENTRED`). Further off, the reading is the
   bar + 2|e|, nothing is welded, and `tcp_force` adds the grip force towards the bar.
   `eye_error` puts a hand-eye error into the reported extrinsics (`--eye`: the looks off
@@ -226,9 +237,10 @@ RViz (`plan.rviz`) shows three things:
   0.1 mm, chunk peaks 12–19 N. At +22, only the slide from below reaches the look's knob, and
   that way has no search: it stops at 36 N. ICP grid with the correction, rerun with it: 13/17 as before
   (yaw ±2° is still the limit).
-- **Numbers in the cell** (as-found cabinet, no MoveIt, no error): touch 0.0 mm, read 55.9 mm,
-  turned ~9.3°, stiffness 14.8 N/mm, hinge moved < 1 mm, door to 90.0°, 9–25 N per chunk (the
-  robot: 11–54 N). With MoveIt not rerun since the touch and the hinge fit.
+- **Numbers in the cell** (as-found cabinet, no MoveIt, no error, timed motions): touch −0.4 mm,
+  read 55.9 mm, turned ~9.4°, stiffness 14.8 N/mm, hinge moved < 1 mm, door to 90.0°, 4–10 N per
+  chunk (the robot, with stops at every waypoint: 11–54 N). MoveIt not rerun since the touch and
+  the hinge fit.
 - **ROS image** needs `python3-opencv` (`docker/ros2.Dockerfile`; `make ros-setup`).
 
 ## Open items / before the robot

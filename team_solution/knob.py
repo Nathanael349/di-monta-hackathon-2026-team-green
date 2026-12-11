@@ -139,7 +139,8 @@ TOUCH_SHORT = 0.015  # m: fast in to this far short of where the face should be,
 TOUCH_OVER = 0.015  # m: past it at most (the plane this far off: no knob there)
 TOUCH_FORCE = 12.0  # N: the force change that stops the slow move in
 TOUCH_SEEN = 4.0  # N: backing off, the face is where the force falls under this
-TOUCH_BACK = 0.00025  # m per step backing off
+TOUCH_BACK_SPEED = 0.002  # rad/s: off the face, slow, stopped once the force lets go (a stop
+# ~0.1 s late: ~0.3 mm. Was 0.25 mm steps, each a move of its own: some 20 s)
 TOUCH_SPEED = 0.02  # rad/s
 # the grip, the knob off sideways (the fingers close across the bar): a look's error the touch
 # doesn't see. Open (37 mm, the bar 22) the fingers take it up to 7.5 mm off; closed off-centre,
@@ -202,6 +203,9 @@ START_WAIT = 30.0  # s: a watched path not begun by then is an error (the server
 MAX_OPEN = 90.0  # deg: the door is pulled this far before the fingers let go
 LEAVE = 0.12  # m straight out of the knob after letting go
 SPEED, SLOW = 0.6, 0.12  # rad/s: free moves, moves in contact
+ACC = 0.5  # rad/s^2 in a timed motion (the server's cap: 1.4)
+TRAJ_DT = 0.02  # s between a timed motion's points (the server resamples to 50 Hz)
+TRAJ_MAX = 50.0  # s: a timed motion longer than this goes in pieces (the server's most: 60)
 # IK seed: the arm shape of the real grip (slot 10.12., deg 49.58 -27.27 45.54 160.71 31.47
 # 3.64). From it the swing passes the wrist's singularity as the robot did (joint 5 down to ~2.5
 # deg near 42 deg, joints 4 and 6 turning half a turn by 80 deg)
@@ -660,8 +664,48 @@ def plan(cell: DoorCell, disc, along, seed=None, end_deg: float = MAX_OPEN,
 # ---------------------------------------------------------------- running
 
 
+def _timing(start, joints, speed: float, acc: float = ACC) -> list[tuple[list, list]]:
+    """
+    The joint path ``start`` -> ``joints`` timed for ``run_trajectory``: one motion, no stop at
+    the waypoints (``move_path`` without a blend stops at each: the door's arc has one every
+    0.25 deg). A trapezoid along the path: from rest, up to ``speed`` (rad/s, the fastest joint)
+    at ``acc``, to rest; sampled every ``TRAJ_DT``. Split into pieces of at most ``TRAJ_MAX`` s,
+    each from rest to rest. ``[]`` if there is nowhere to go.
+    """
+    pts = np.vstack([np.asarray(start, float), np.asarray(joints, float).reshape(-1, 6)])
+    s = np.r_[0.0, np.cumsum(np.abs(np.diff(pts, axis=0)).max(axis=1))]  # the fastest joint's
+    length = float(s[-1])
+    if length < 1e-6:
+        return []
+    v = 0.98 * speed  # the server's cap is checked per segment: keep under it
+    v = min(v, np.sqrt(length * acc))  # short: no cruise
+    ramp = v / acc
+    total = 2 * ramp + (length - v * ramp) / v
+    if total > TRAJ_MAX and len(pts) > 2:  # in two, at the waypoint nearest the middle
+        k = int(np.clip(np.searchsorted(s, length / 2), 1, len(pts) - 2))
+        first = _timing(pts[0], pts[1 : k + 1], speed, acc)
+        return first + _timing(pts[k], pts[k + 1 :], speed, acc)
+    t = np.r_[np.arange(0.0, total, TRAJ_DT), total]
+
+    def along(t):  # the trapezoid: how far along at time t
+        up = np.minimum(t, ramp)
+        down = np.clip(t - (total - ramp), 0.0, ramp)
+        return (
+            0.5 * acc * up**2
+            + v * np.clip(t - ramp, 0.0, total - 2 * ramp)
+            + (v * down - 0.5 * acc * down**2)
+        )
+
+    at = np.minimum(along(t), length)
+    at[-1] = length
+    q = np.column_stack([np.interp(at, s, pts[:, j]) for j in range(6)])
+    return [(t.tolist(), q.tolist())]
+
+
 def _path(hw, joints, speed: float, what: str) -> None:
-    _check(hw.move_path([list(map(float, q)) for q in joints], speed=speed), what)
+    """``joints`` from where the arm is, as one timed motion (``_timing``), waited for."""
+    for times, q in _timing(hw.joints(), joints, speed):
+        _check(hw.run_trajectory(times, q), what)
 
 
 class ForceStopError(DoorError):
@@ -691,16 +735,25 @@ def _still(hw, sec: float = 1.0, timeout: float = 10.0) -> None:
 
 def _watched(hw, joints, speed: float, what: str, limit: float, f0=None, check=None) -> float:
     """
-    ``move_path`` watched as on the robot (REAL 10.12.): stopped (``hw.stop``, ``ForceStopError``)
-    when the force changes by more than ``limit`` N from ``f0`` (default: its start), or when
+    ``joints`` from where the arm is, timed (``_timing``), watched as on the robot (REAL 10.12.):
+    stopped (``hw.stop``, ``ForceStopError``) when the force changes by more than ``limit`` N
+    from ``f0`` (default: its start), or when
     ``check(state, force - f0)`` says so (returns ``(value, unit)``; ``None``: go on), an error
     on a safety stop or a failed motion. The server's "not_started" for a path the arm did run
     (it happened) is waited out: the caller measures where the arm is. Returns the peak change.
     """
     f0 = _force(hw) if f0 is None else f0
+    peak = 0.0
+    for times, q in _timing(hw.joints(), joints, speed):
+        peak = max(peak, _watch(hw, times, q, what, limit, f0, check))
+    return peak
+
+
+def _watch(hw, times, joints, what: str, limit: float, f0, check) -> float:
+    """One timed piece of ``_watched``."""
     peak, t0, began = 0.0, time.monotonic(), False
     end = np.asarray(joints[-1], float)
-    r = hw.move_path([list(map(float, q)) for q in joints], speed=speed, wait=False)
+    r = hw.run_trajectory(times, joints, wait=False)
     while True:
         s = hw.state()
         began = began or bool(s.get("busy"))
@@ -996,13 +1049,19 @@ def touch(hw, disc, speed: float, closed: bool = True) -> float | None:
             return None
         raise DoorError(f"touching the knob: nothing within {1000 * TOUCH_OVER:.0f} mm past where "
                         f"the disc's face should be: the plane (ICP) is that far off?")  # fmt: skip
-    for _ in range(int(2 * (TOUCH_SHORT + TOUCH_OVER) / TOUCH_BACK)):  # off, till it lets go
-        f = _force_now(hw, 3)
-        if f is not None and np.linalg.norm(f[:3] - f0[:3]) < TOUCH_SEEN:
-            break
-        now = _flange(hw)
-        now[:3, 3] -= TOUCH_BACK * z
-        _path(hw, _chain([now], hw.joints(), "backing off"), TOUCH_SPEED, "backing off")
+    now = _flange(hw)  # off, till it lets go
+    off = now.copy()
+    off[:3, 3] -= (TOUCH_SHORT + TOUCH_OVER) * z
+    back = _chain(line(now, off, 0.001), hw.joints(), "backing off")
+
+    def let_go(state, df):
+        released = float(np.linalg.norm(df[:3]))
+        return (released, "N: it let go") if released < TOUCH_SEEN else None
+
+    try:
+        _watched(hw, back, TOUCH_BACK_SPEED, "backing off", np.inf, f0=f0, check=let_go)
+    except ForceStopError:
+        pass
     face = float((_flange(hw)[:3, 3] + TIPS * z - tip) @ z) - s0
     _path(hw, _chain(line(_flange(hw), t), hw.joints(), "back from the knob"), speed,
           "back from the knob")  # fmt: skip

@@ -374,7 +374,10 @@ class MujocoHardware(SimHardware):
                         self._slip()
                     if not self.twofg:
                         w.suction(m, d, self.vacuum)
-                    d.qpos[self.arm], d.qvel[self.arm_dof] = self.q, 0
+                    # at its velocity, not 0: tcp_force is read from this state, and a held door
+                    # moving against a still tool read as a force (the weld's damping: ~45 N at
+                    # 3 deg/s, as if the door were braked)
+                    d.qpos[self.arm], d.qvel[self.arm_dof] = self.q, vel
                     mujoco.mj_forward(m, d)
                 while not self._renders.empty():
                     if renderer is None:

@@ -4,6 +4,13 @@ Newest first. One line per change that matters to a teammate or the jury.
 
 ## [Unreleased]
 
+- The knob task is faster: every path is one timed `run_trajectory`, not a `move_path` that
+  stops at each waypoint. On the robot's clock the door 0 → 90° takes 51 s (was 150 s), the turn
+  2.6 s (5.7). The touch backs off in one slow watched motion, not ~20 steps. On the robot the
+  speed slider must be at 100 % (`--scale` slows it).
+- Fixed in the sim: `tcp_force` read the weld's damping (~45 N at 3°/s) because the arm's
+  velocity was zeroed after each frame.
+
 - The knob task copes with the cabinet's pose being a little off (ICP's error, the cabinet
   placed by hand): it measures what it can't trust.
   - It touches the knob's face with the fingers closed before gripping: its depth along the
