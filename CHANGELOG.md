@@ -4,6 +4,8 @@ Newest first. One line per change that matters to a teammate or the jury.
 
 ## [Unreleased]
 
+- `make capture` (`team_solution/capture_poses.py`): the arm goes to pose1 and pose2 of slot 10.12.
+  and records the wrist D455's colour + depth at each, replayable with `locate --replay`.
 - The knob's OpenCV detection in RViz (`make knob-moveit`): each look the task acts on
   (`/knob/detection`), the detector live on the wrist camera (`/knob/camera`, `--live-hz`), and
   markers for the CAD's knob and the detected one (`/knob/markers`).

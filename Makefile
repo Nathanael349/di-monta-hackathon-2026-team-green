@@ -5,7 +5,7 @@ URL  ?= http://localhost:8080
 .PHONY: help install check lint format test run dry-run gui sim sim-dry-run update-hw hooks clean
 .PHONY: ros-setup ros-image ros-build ros-shell ros-up ros-down ros-test ros-sim ros-run ros-clean
 .PHONY: install-sim mujoco-model mujoco mujoco-headless mujoco-door ros-mujoco door door-cell door-plan
-.PHONY: door-moveit locate install-viz sweep collect collect-moving
+.PHONY: door-moveit locate install-viz sweep collect collect-moving capture
 .PHONY: mujoco-knob mujoco-knob-cell knob knob-moveit knob-plan
 
 # make door: DOOR_ARGS="--confirm --scale 0.1" (ask before each stage, 10 % speed)
@@ -49,6 +49,7 @@ help:
 	@echo "make collect URL=... record frames along po1 -> po2 (GUI points), no fit"
 	@echo "make collect-moving URL=...  the same, one slow move, frames all the way"
 	@echo "make sweep URL=...   the same, then the cabinet from all frames"
+	@echo "make capture URL=... to pose1 and pose2 (slot 10.12.), RGB-D frames at each (CAPTURE_ARGS)"
 	@echo "                    add --viz web to LOCATE_ARGS / DOOR_ARGS: a live 3D view on :9090"
 	@echo "                    (make install-viz first)"
 	@echo "make mujoco-knob    watch the 2FG7 see the knob's white disc, grip, turn it and pull the door"
@@ -100,6 +101,9 @@ locate:
 
 sweep:
 	$(BIN)/python -m team_solution.sweep --url $(URL) $(SWEEP_ARGS)
+
+capture:
+	$(BIN)/python -m team_solution.capture_poses --url $(URL) $(CAPTURE_ARGS)
 
 collect:
 	$(BIN)/python -m team_solution.sweep --url $(URL) --no-fit $(SWEEP_ARGS)
