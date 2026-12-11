@@ -12,6 +12,10 @@ Newest first. One line per change that matters to a teammate or the jury.
     off). First it goes in with the fingers open; if a finger lands on the bar, it tries 15 mm
     and then 30 mm to either side. Gripped off-centre, the reading (bar + twice the offset) and
     the sideways force tell it how far to move and which way, and it grips again.
+    An open touch more than 10 mm deeper than another one met the door's edge, with the bar
+    between the fingers: that place is centred (`EDGE_DEEPER`). Where the look's knob can't be
+    planned at all, it starts 15 or 30 mm beside it (`in_reach`). `grip_shift_mm` in the
+    output says how far off the look was.
   - `make knob-sweep KNOB_SWEEP_ARGS="--eye"`: the looks off sideways in the sim (`--eye`:
     an error in the reported hand-eye).
   - It probes the door's stiffness and corrects the hinge from the radial force as the door
@@ -24,6 +28,9 @@ Newest first. One line per change that matters to a teammate or the jury.
     without the hinge correction (`knob_demo --told`, `--no-adapt`).
 - Fixed: `geometry.matrix_to_rotvec` near 180° (179.96° came out 72°): the IK sent the arm to a
   square look past the knob.
+- The MuJoCo knob cell grips off-centre as the 2FG7 does: more than 1 mm off, it reads the bar
+  + twice the offset, doesn't hold, and pushes the tool towards the bar. `eye_error` puts an
+  error into the reported hand-eye.
 - The MuJoCo knob cell: the door gives (15 N/mm, a guess), the fingers touch the knob (mid-phase
   off: it missed the moved finger geoms), the key cylinder is solid, and `tcp_force` has the
   weld's force on the tool (it had the knob's sign).

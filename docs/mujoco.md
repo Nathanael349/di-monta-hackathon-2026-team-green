@@ -317,7 +317,8 @@ a T-Handle Cabinet Lock":
    sideways). So when the reading is more than 1.5 mm too wide, the task opens the fingers,
    moves over by half the excess, towards the force (over 10 N; otherwise by the reading
    against the last), and closes again, up to 3 times. The disc's position found by the grip
-   sets the knob's axis for the turn. Less than the bar, or nothing (33 mm): the task backs
+   sets the knob's axis for the turn; the output's `grip_shift_mm` is how far that was from the
+   look. Less than the bar, or nothing (33 mm): the task backs
    out.
 4. **Turn** clockwise, one continuous path watched as it goes, at 0.05 rad/s, up to 15°. Held
    square, the end stop shows as torque about the knob's axis, not as force. Only the torque
@@ -485,8 +486,9 @@ what OpenCV found; `plan.rviz` shows it:
 In the cell, the fingers grip only if the bar is really between them: across the closing
 direction within 15°, inside both fingers, and at least 4 mm of each pad on it. Then the knob is
 welded to the tool and turns, and the door swings with it. `state()["door"]["held"]` says so.
-Otherwise the fingers close on nothing: 33 mm read. Off-centre by more than 1 mm, the reading
-is the bar + twice the offset, nothing is welded, and `tcp_force` adds the grip's force towards
+Otherwise the fingers close on nothing: 33 mm read. Within 1 mm of centre, the reading is the
+bar's (the fingers centre it). Off-centre by more than 1 mm, the reading is the bar + twice the
+offset, nothing is welded, and `tcp_force` adds the grip's force towards
 the bar (`TWOFG_CENTRED`, `squeeze`). `MujocoHardware.eye_error` (4x4, in the camera's frame)
 puts an error into the extrinsics the server reports, so the looks see the knob off, as on the
 robot (`run_case(eye=...)`, `--eye`). The fingers touch the knob (its bar and key
