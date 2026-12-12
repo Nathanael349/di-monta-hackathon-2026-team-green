@@ -6,11 +6,12 @@ URL  ?= http://localhost:8080
 .PHONY: ros-setup ros-image ros-build ros-shell ros-up ros-down ros-test ros-sim ros-run ros-clean
 .PHONY: install-sim mujoco-model mujoco mujoco-headless mujoco-door ros-mujoco door door-cell door-plan
 .PHONY: door-moveit locate install-viz sweep collect collect-moving capture
-.PHONY: mujoco-knob mujoco-knob-cell knob knob-moveit knob-plan knob-sweep
+.PHONY: mujoco-knob mujoco-knob-cell knob knob-drift knob-moveit knob-plan knob-sweep
 
 # make door: DOOR_ARGS="--confirm --scale 0.1" (ask before each stage, 10 % speed)
 DOOR_ARGS ?=
 KNOB_ARGS ?=
+DRIFT_FILE ?= data/knob_drift.json
 LOCATE_ARGS ?=
 SWEEP_ARGS ?=
 # own PC: SIM_ARGS="--replay data/cell_recordings --points data/points.yaml"
@@ -56,6 +57,7 @@ help:
 	@echo "                    open (MUJOCO_ARGS=\"--knob 0.02 -0.015\": the knob moved, found by the camera)"
 	@echo "make mujoco-knob-cell  that cell alone, a server on $(MUJOCO_URL), for:"
 	@echo "make knob URL=...   the knob task as a client (KNOB_ARGS=\"--confirm --scale 0.1\")"
+	@echo "make knob-drift     the knob task, then the force drift swept in free air (DRIFT_FILE)"
 	@echo "make knob-moveit URL=...  the same, free moves planned by MoveIt (make ros-mujoco first)"
 	@echo "make knob-plan      how close each move of the knob task comes to the cell and itself"
 	@echo "make knob-sweep     the knob task told the cabinet a little off (ICP's error), ~30 min"
@@ -228,6 +230,11 @@ knob-sweep: data/ur20_mujoco/ur20.xml
 # the knob task, against any hardware server: the cell (make mujoco-knob-cell) or the robot (YOUR SLOT)
 knob:
 	$(BIN)/python -m team_solution.knob --url $(URL) $(KNOB_ARGS)
+
+# the knob task, then the door's arc swept in free air: the force estimate's drift to DRIFT_FILE
+# (the next run: KNOB_ARGS="... --drift $(DRIFT_FILE)")
+knob-drift:
+	$(BIN)/python -m team_solution.knob --url $(URL) --measure-drift $(DRIFT_FILE) $(KNOB_ARGS)
 
 knob-moveit: ros-build
 	$(ROS_RUN) ros2 run team_green_ros knob_task --url $(URL) $(KNOB_ARGS)

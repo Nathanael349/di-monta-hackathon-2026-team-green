@@ -190,13 +190,18 @@ class MujocoHardware(SimHardware):
             self.gripper_width_mm -= 1.5
 
     def door(self) -> dict:
-        """The simulated truth: door and knob angles (deg), latched, gripped by the cup."""
+        """The simulated truth: door and knob angles (deg), latched, keyed (the knob pushed in
+        too far: only a key opens it), how far the knob is pushed in (now, most), gripped by the
+        cup, held by the fingers."""
         m, d = self.model, self.data
         with self.lock:
             return {
                 "deg": round(float(np.degrees(d.qpos[self.latch.door])), 2),
                 "knob_deg": round(float(np.degrees(d.qpos[self.latch.knob])), 2),
                 "locked": self.latch.locked(d),
+                "keyed": self.latch.keyed,
+                "knob_in_mm": round(1000 * self.latch.pushed_in(d), 2),
+                "knob_in_most_mm": round(1000 * self.latch.deepest, 2),
                 "gripped": bool(d.eq_active[m.equality("suction").id]),
                 "held": bool(self.twofg and d.eq_active[m.equality("grip").id]),
             }
@@ -499,6 +504,9 @@ def add_cabinet_args(ap: argparse.ArgumentParser) -> None:
                     metavar="DX DY YAW [LEAN_AWAY LEAN_X]",
                     help="move the cabinet from where the CAD has it: m, m, deg [, deg, deg]: "
                          "world.cabinet_offset")  # fmt: skip
+    ap.add_argument("--hinge", nargs=2, type=float, default=[0.0, 0.0], metavar="DX DZ",
+                    help="the door's hinge moved from the CAD's, the shut door kept (m: "
+                         "towards the knob, out of its front): build's hinge_shift")  # fmt: skip
     ap.add_argument("--depth-noise", type=float, default=0.0,
                     help="depth noise, m at 1 m (grows with distance squared)")  # fmt: skip
     ap.add_argument(
@@ -529,7 +537,7 @@ def main(argv: list[str] | None = None) -> None:
     args = ap.parse_args(argv)
 
     model, data = w.build(door_deg=args.door, cabinet=w.cabinet_offset(*args.cabinet),
-                          **knob_cell(args.knob))  # fmt: skip
+                          hinge_shift=args.hinge, **knob_cell(args.knob))  # fmt: skip
     hw = MujocoHardware(model, data, points=args.points, depth_noise=args.depth_noise)
     server = serve(hw, args.port)
     url = f"http://localhost:{args.port}"

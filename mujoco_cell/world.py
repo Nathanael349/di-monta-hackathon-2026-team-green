@@ -126,6 +126,16 @@ THANDLE_RANGE = np.radians([-10.0, 0.5])
 THANDLE_UNLOCK = np.radians(-8.0)  # GUESS within the real 0-9.4: turned this far, it's open
 THANDLE_SPRING = 0.3  # GUESS: N m/rad back to rest
 THANDLE_ARMATURE = 0.01  # GUESS: kg m^2, the latch's works; it also stiffens the fingers' hold
+# REAL 11.12.: the knob has play along its axis: pushed into the door (~18 N, the radial force
+# stayed at 14-19 N however far the hinge fit moved the arc, open3), it slides in. Pushed in too
+# far, the lock locks and only a key opens the door. The joint "knob_in" (m, + into the door)
+KNOB_PUSH = 18.0  # N: the friction it slides in against (REAL 11.12.)
+KNOB_TRAVEL = 0.006  # GUESS: m, the most it goes in
+KNOB_KEYED = 0.003  # GUESS: m in, past this the lock is keyed: the door stays shut
+KNOB_BACK = 300.0  # GUESS: N/m, a weak spring back out (1.8 N at the end: it stays in)
+KNOB_STICK = 5e4  # N/m: stuck, the friction holds the knob as this stiff a spring (0.36 mm at
+# KNOB_PUSH); past KNOB_PUSH it slides (``Latch``: MuJoCo's frictionloss creeps under a steady
+# load: 8 N pushed it fully in within 2 s)
 
 # --- end effector, ``build(gripper="2fg7")``: OnRobot 2FG7, as on the cell (REAL 10.12.): the
 # fingers mounted inwards, but the server is configured for outwards: it reports the gap plus
@@ -192,7 +202,7 @@ def cabinet_offset(dx: float = 0.0, dy: float = 0.0, yaw_deg: float = 0.0,
 
 def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers=(),
           cabinet: np.ndarray | None = None, lock: str = "rocker", gripper: str = "ecbpi",
-          knob_shift=(0.0, 0.0), knob_file=None):  # fmt: skip
+          knob_shift=(0.0, 0.0), knob_file=None, hinge_shift=(0.0, 0.0)):  # fmt: skip
     """
     Compiled ``(model, data)`` with the arm at home and the door at ``door_deg``.
     ``markers``: world points to show as small red spheres (checks, debugging).
@@ -200,7 +210,9 @@ def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers
     ``lock``: "rocker" (the CAD's knob plate on the door's edge) or "thandle" (a T-handle there,
     ``THANDLE_*``), moved ``knob_shift`` (m: towards the door's front, up) from where
     ``THANDLE_AXIS`` has it, sized by ``knob_file`` (default ``KNOB_FILE``). ``gripper``:
-    "ecbpi" (suction) or "2fg7" (``TWOFG_*``).
+    "ecbpi" (suction) or "2fg7" (``TWOFG_*``). ``hinge_shift``: the hinge's axis moved (m, in
+    the door's frame: towards the knob, out of the door's front) with the shut door where it
+    was: the door swings about another line than the CAD's (REAL 11.12.: the fit moved it ~2 cm)
     """
     if lock not in ("rocker", "thandle") or gripper not in ("ecbpi", "2fg7"):
         raise ValueError(f"lock {lock!r}, gripper {gripper!r}")
@@ -241,7 +253,8 @@ def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers
     cad(world, "machine", "02-010_machine_body", r_machine, p_machine, WALL)
 
     # door: hinged at its outer edge, opens towards the robot (0 = shut)
-    door = world.add_body(name="door", pos=p_machine + r_machine @ HINGE / 1000,
+    hs = np.array([hinge_shift[0], 0.0, hinge_shift[1]], float)  # door frame
+    door = world.add_body(name="door", pos=p_machine + r_machine @ (HINGE / 1000 + hs),
                           quat=quat(r_machine))  # fmt: skip
     if lock != "rocker":  # the knob task holds the door: it gives square to its hinge
         for name, ax in (("door_play_x", [1, 0, 0]), ("door_play_z", [0, 0, 1])):
@@ -252,16 +265,16 @@ def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers
                    range=np.radians([0, 120]), limited=True, damping=5.0,
                    frictionloss=DOOR_FRICTION, springref=DOOR_POP)  # fmt: skip
     panel, plate = _door_and_knob()
-    cad(door, "door_panel", "", np.eye(3), -HINGE / 1000, DARK, mesh=panel, mass=DOOR_MASS)
+    cad(door, "door_panel", "", np.eye(3), -HINGE / 1000 - hs, DARK, mesh=panel, mass=DOOR_MASS)
     spec.add_exclude(bodyname1="world", bodyname2="door")  # it rests shut against the cabinet
     if lock == "rocker":
-        knob = door.add_body(name="knob", pos=(KNOB_PIVOT - HINGE) / 1000)
+        knob = door.add_body(name="knob", pos=(KNOB_PIVOT - HINGE) / 1000 - hs)
         knob.add_joint(name="knob", type=mujoco.mjtJoint.mjJNT_HINGE, axis=[-1, 0, 0],
                        range=KNOB_RANGE, limited=True, stiffness=KNOB_SPRING, damping=0.02,
                        armature=1e-4)  # fmt: skip
         cad(knob, "knob", "", np.eye(3), np.zeros(3), STEEL, mesh=plate, mass=0.05)
     else:
-        _thandle(door, np.asarray(knob_shift, float), knob_size(knob_file))
+        _thandle(door, np.asarray(knob_shift, float), knob_size(knob_file), hs)
     spec.add_exclude(bodyname1="world", bodyname2="knob")
     eq = mujoco.mjtEq
     spec.add_equality(name="door_lock", type=eq.mjEQ_JOINT, name1="door",
@@ -319,12 +332,13 @@ def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers
     return model, data
 
 
-def _thandle(door, shift: np.ndarray, size: dict) -> None:
+def _thandle(door, shift: np.ndarray, size: dict, hs=np.zeros(3)) -> None:
     """The T-handle on the door's lock-side edge (``knob.yaml``'s ``size``): the body "lock" (its
     frame: ``THANDLE_ROT``) with the plate, and on it the body "knob" (stem, bar, the "disc"),
-    which turns about the joint "knob": the lock's z, out of the edge."""
+    which turns about the joint "knob": the lock's z, out of the edge, and slides in along it
+    (the joint "knob_in", ``KNOB_*``). ``hs``: the hinge's shift (``build``)."""
     box, cyl = mujoco.mjtGeom.mjGEOM_BOX, mujoco.mjtGeom.mjGEOM_CYLINDER
-    lock = door.add_body(name="lock", pos=THANDLE_AXIS + [0.0, shift[1], shift[0]],
+    lock = door.add_body(name="lock", pos=THANDLE_AXIS + [0.0, shift[1], shift[0]] - hs,
                          quat=quat(THANDLE_ROT))  # fmt: skip
     pw, pl, pd = size["width"], size["length"], size["thickness"]
     plate_w, plate_h, plate_t = THANDLE_PLATE
@@ -336,6 +350,9 @@ def _thandle(door, shift: np.ndarray, size: dict) -> None:
         rgba=[0.06, 0.06, 0.07, 1],
     )  # fmt: skip  REAL: black
     knob = lock.add_body(name="knob")
+    knob.add_joint(name="knob_in", type=mujoco.mjtJoint.mjJNT_SLIDE, axis=[0, 0, -1],
+                   range=[0.0, KNOB_TRAVEL], limited=True, solref_limit=[0.004, 1.0],
+                   stiffness=KNOB_BACK, damping=60.0, armature=0.3)  # fmt: skip
     knob.add_joint(name="knob", type=mujoco.mjtJoint.mjJNT_HINGE, axis=[0, 0, 1],
                    range=THANDLE_RANGE, limited=True, stiffness=THANDLE_SPRING, damping=0.05,
                    armature=THANDLE_ARMATURE)  # fmt: skip
@@ -410,7 +427,9 @@ class Latch:
     The door's lock, an equality that holds the door shut. Turning the knob past
     ``KNOB_UNLOCK`` releases it, and the latch's spring pushes the door open to about
     ``DOOR_POP``; once the door has been opened and is shut again, it locks (the spring is
-    pressed in again on the way). Call ``step`` after every physics step.
+    pressed in again on the way). The T-handle pushed in past ``KNOB_KEYED``: ``keyed``, the door
+    locks once shut (at once, if it is) and turning no longer opens it. Call ``step`` after every
+    physics step.
     """
 
     def __init__(self, model) -> None:
@@ -420,13 +439,41 @@ class Latch:
         self.door = int(model.joint("door").qposadr[0])
         self.knob = int(model.joint("knob").qposadr[0])
         self.unlock = THANDLE_UNLOCK if has(model, "geom", "knob_disc") else KNOB_UNLOCK
-        self.opened = False
+        self.knob_in = self.knob_dof = None
+        if has(model, "joint", "knob_in"):
+            self.knob_in = int(model.joint("knob_in").qposadr[0])
+            self.knob_dof = int(model.joint("knob_in").dofadr[0])
+        self.opened = self.keyed = False
+        self.deepest = 0.0  # m, the furthest the knob has been pushed in
+        self.anchor = 0.0  # m: where the knob's friction holds it (stick-slip)
+
+    def pushed_in(self, data) -> float:
+        """How far the knob is pushed into the door (m; 0 without the T-handle)."""
+        return 0.0 if self.knob_in is None else float(data.qpos[self.knob_in])
 
     def locked(self, data) -> bool:
         return bool(data.eq_active[self.eq])
 
+    def _friction(self, data) -> None:
+        """The knob's axial friction, stick-slip: a stiff spring to ``anchor`` up to
+        ``KNOB_PUSH``; beyond, the anchor moves with the knob (it slides)."""
+        q = float(data.qpos[self.knob_in])
+        f = -KNOB_STICK * (q - self.anchor)
+        if abs(f) > KNOB_PUSH:
+            f = float(np.sign(f)) * KNOB_PUSH
+            self.anchor = q + f / KNOB_STICK
+        data.qfrc_applied[self.knob_dof] = f
+
     def step(self, data) -> None:
-        if data.eq_active[self.eq]:
+        if self.knob_in is not None:
+            self._friction(data)
+        self.deepest = max(self.deepest, self.pushed_in(data))
+        if self.deepest > KNOB_KEYED:
+            self.keyed = True
+        if self.keyed:
+            if data.qpos[self.door] < np.radians(0.5):
+                data.eq_active[self.eq] = 1
+        elif data.eq_active[self.eq]:
             if data.qpos[self.knob] / self.unlock >= 1.0:  # turned far enough its way
                 data.eq_active[self.eq], self.opened = 0, False
         elif data.qpos[self.door] > np.radians(3):

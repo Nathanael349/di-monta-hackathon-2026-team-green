@@ -569,8 +569,14 @@ def test_the_2fg7_grips_the_bar_only_when_it_is_between_its_fingers():
         hw.move_path(off.approach, speed=0.5)
         g = hw.gripper("close")
         assert g["width_mm"] == 33 and not g["grip_detected"] and not hw.door()["held"]
+        # unwatched, the finger on the bar's front shoved the knob in and keyed the lock (REAL:
+        # what the task's watched way in, GRASP_FORCE, is for)
+        assert hw.door()["keyed"] and hw.door()["knob_in_most_mm"] > w.KNOB_KEYED * 1000
         hw.gripper("open")
         hw.move_path(off.approach[::-1][1:] + [off.pre], speed=0.5)
+        with hw.lock:  # a key: the knob back out, the lock as it was
+            data.qpos[hw.latch.knob_in] = 0.0
+            hw.latch.keyed, hw.latch.deepest, hw.latch.anchor = False, 0.0, 0.0
         p = knob.plan(c, knob.nominal_disc(c), up)
         hw.move_path(p.approach, speed=0.5)  # pre -> the grip, from beside it: 12 mm over
         g = hw.gripper("close", force_n=knob.GRIP_FORCE)
@@ -617,6 +623,86 @@ def test_the_hinge_fit_finds_where_the_hinge_is_from_the_radial_force():
         for a in (10.0, 20.0, 30.0):
             u0, u = far.radial(a)
             far.add(a, -k * ((u - u0) @ (far.offset() - far.basis @ [0.04, 0.0])) * u)
+
+
+def test_the_knob_slides_in_past_its_friction_and_too_far_keys_the_lock():
+    """REAL 11.12.: the knob slid into the door at ~18 N; pushed in too far, only a key opens the
+    door. Under ``KNOB_PUSH`` it holds; over, it slides; past ``KNOB_KEYED`` the lock is keyed:
+    turning the knob no longer releases the shut door. Let go, it stays in."""
+    model, data = w.build(lock="thandle", gripper="2fg7")
+    latch = w.Latch(model)
+    knob_body = model.body("knob").id
+    mujoco.mj_forward(model, data)
+    out = data.body("lock").xmat.reshape(3, 3)[:, 2]  # the knob's axis, out of the edge
+
+    def push(newton: float, seconds: float = 1.0) -> float:
+        for _ in range(round(seconds / model.opt.timestep)):
+            data.xfrc_applied[knob_body, :3] = -newton * out
+            mujoco.mj_step(model, data)
+            latch.step(data)
+        return latch.pushed_in(data)
+
+    assert push(0.6 * w.KNOB_PUSH) < 0.0005 and not latch.keyed  # held: its friction
+    assert push(1.4 * w.KNOB_PUSH) > w.KNOB_KEYED and latch.keyed
+    assert push(0.0) > w.KNOB_KEYED  # let go: it stays in
+    data.qpos[latch.knob] = w.THANDLE_UNLOCK - 0.01  # turned past where it would open
+    _settle(model, data, latch, 0.5)
+    assert latch.locked(data) and _settle(model, data, latch, 1.0, torque=50) < 0.5
+
+
+def test_a_hinge_shift_moves_the_swing_not_the_shut_door():
+    """``hinge_shift``: the door swings about another line, the shut door (and the knob on it)
+    where it was."""
+    ref_m, ref_d = w.build(lock="thandle", gripper="2fg7")
+    m, d = w.build(lock="thandle", gripper="2fg7", hinge_shift=(0.02, 0.01))
+    for model, data in ((ref_m, ref_d), (m, d)):
+        mujoco.mj_forward(model, data)
+    assert np.linalg.norm(d.body("knob").xpos - ref_d.body("knob").xpos) < 1e-9
+    for model, data in ((ref_m, ref_d), (m, d)):
+        data.qpos[model.joint("door").qposadr[0]] = np.radians(30)
+        mujoco.mj_forward(model, data)
+    assert np.linalg.norm(d.body("knob").xpos - ref_d.body("knob").xpos) > 0.005
+
+
+def test_the_hinge_fit_counts_the_pull_out():
+    """The arc aimed ``out`` past the fitted door's (``HingeFit.pull``): the force the door's
+    give makes, chunk by chunk, still finds the hinge, and the knob ends pulled out, not in."""
+    from team_solution import knob
+
+    cell = knob.DoorCell.load()
+    k = 15e3
+    fit = knob.HingeFit(cell, knob.nominal_disc(cell))
+    fit.stiffness = k
+    true = fit.basis @ np.array([-0.006, 0.009])
+    a, f_r = 0.0, []
+    while a < 90:
+        a += 2.0 if a == 0 else 5.0
+        out = fit.pull()
+        u0, u = fit.radial(a)
+        off_arc = (u - u0) @ (fit.offset() - true) + out  # outside the door's arc
+        f_r.append(fit.add(a, -k * off_arc * u, out))
+    assert np.linalg.norm(fit.offset() - true) < 0.001
+    assert abs(fit.pull() * k - knob.PULL) < 1e-9
+    assert max(f_r[3:]) < 0 and abs(f_r[-1] + knob.PULL) < 1.0  # pulled out: PULL
+
+
+def test_pressing_stops_a_chunk_when_the_knob_is_pushed_in():
+    """``knob.Pressing``: the radial force since shut, at the door's angle from the joints;
+    two looks over ``PUSH_STOP`` (one is noise) stop, pulling never does."""
+    from team_solution import knob
+
+    cell = knob.DoorCell.load()
+    q = knob.GRIP_SEED
+    t_shut = fk_matrix(q)
+    fit = knob.HingeFit(cell, t_shut[:3, 3] + knob.TCP_Z * t_shut[:3, 2])
+    u0 = fit.radial(0.0)[0]
+    check = knob.Pressing(cell, t_shut, fit, np.r_[2.0 * u0, 0, 0, 0])
+    state = {"joints": q}
+    assert check(state, np.r_[-30.0 * u0, 0, 0, 0]) is None  # pulled hard: fine
+    over = np.r_[(knob.PUSH_STOP + 1 - 2.0) * u0, 0, 0, 0]  # + the base: just over
+    assert check(state, over) is None  # once: noise
+    stop = check(state, over)
+    assert stop is not None and stop[0] > knob.PUSH_STOP and "pressing" in stop[1]
 
 
 def test_the_knob_task_copes_with_the_localisations_error():
@@ -711,3 +797,53 @@ def test_knob_task_sees_grips_turns_and_pulls_the_door_open_holding_the_knob(shi
     if planner:  # the free moves: the two looks, in front of the knob, home (not the first: there)
         assert plans.placed == [None]
         assert [round(d) for _, d in plans.plans] == [0, 0, 0, round(knob.MAX_OPEN)]
+
+
+def test_replay_cuts_the_recorded_states_into_timed_pieces():
+    """``replay.pieces``: a ramp from where the arm is to the first state, repeated times
+    dropped, pieces no longer than ``PIECE`` that join end to start."""
+    from mujoco_cell import replay
+
+    states = [(10.0 + 0.1 * i, [0.001 * i] * 6, None) for i in range(1000)]  # 100 s
+    states.insert(5, (states[4][0], [9.0] * 6, None))  # a repeated time: dropped
+    base, cut = replay.pieces(states, [-0.01] * 6)
+    assert all(t[-1] - t[0] <= replay.PIECE for t, _ in cut)
+    assert all(a[1][-1] == b[1][0] and a[0][-1] == b[0][0] for a, b in zip(cut, cut[1:]))
+    assert cut[0][1][0] == [-0.01] * 6 and cut[0][0][0] == 0.0
+    assert all(q != [9.0] * 6 for _, qs in cut for q in qs)
+    assert abs(base + cut[-1][0][-1] - states[-1][0]) < 0.01  # run time = base + piece time
+
+
+def test_the_drift_table_takes_the_estimates_own_change_out():
+    """``knob.Drift``: the force in free air against the door's angle, both ways averaged; its
+    change since shut is taken out of what the hinge fit and the pressing watch read."""
+    from team_solution import knob
+
+    samples = [{"deg": d, "way": w_, "force": [0.3 * d + (1 if w_ == "up" else -1), 0, -0.4 * d,
+                                              0, 0, 0]}
+               for d in (0.0, 10.0, 20.0) for w_ in ("down", "up")]  # fmt: skip
+    drift = knob.Drift(samples)
+    assert np.allclose(drift.change(15.0), [4.5, 0, -6.0, 0, 0, 0])
+    cell = knob.DoorCell.load()
+    fit = knob.HingeFit(cell, knob.nominal_disc(cell))
+    fit.drift = drift
+    assert np.allclose(fit.corrected(20.0, [6.0, 1.0, -8.0]), [0.0, 1.0, 0.0])
+
+
+def test_the_drift_sweep_reaches_the_arc_and_clears_the_cell():
+    """``knob.drift_arc`` from where the arm let go at 90 deg, the cabinet as on 10.12.: back to
+    shut, ``DRIFT_BACK`` out, clear of the open door and the cell (``knob_plan``)."""
+    from mujoco_cell import knob_plan as kp
+    from mujoco_cell.knob_demo import AS_FOUND
+    from team_solution import knob
+    from team_solution.door import cabinet_offset
+
+    ref = knob.DoorCell.load()
+    cell = ref.moved(cabinet_offset(ref, *AS_FOUND))
+    _, _, up = knob.door_plane(cell)
+    p = knob.plan(cell, knob.nominal_disc(cell), up)
+    q, a = knob.drift_arc(cell, fk_matrix(p.turn[-1]), 90.0, p.leave[-1])
+    assert a[0] == 0.0 and a[-1] == 90.0
+    c = kp.clearance(w.cabinet_offset(*AS_FOUND))
+    best = kp.follow(c, q, [90.0] * len(q), [0.0] * len(q), False)
+    assert not kp.short(best), best

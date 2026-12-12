@@ -301,10 +301,12 @@ a T-Handle Cabinet Lock":
    **The knob's depth is felt, not seen.** The square look can't see how far out the knob is,
    and the D455 has no depth at 18 cm: the depth comes from the plane, so from ICP. 5 mm off and
    the fingers close on nothing. So, once the bar is between the open fingers, the fingers go in
-   **closed**, slowly (0.02 rad/s), until the force rises 12 N: they have met the key cylinder's
+   **closed**, slowly (0.004 rad/s, ~3 mm/s), until the force rises 8 N: they have met the key cylinder's
    face. They back off slowly (0.002 rad/s, one watched motion) and stop once the force is
    under 4 N; that is the face (`knob.touch`, ~0.3 mm late). Then they go out, open, and in to grip at that depth: fast to 5 mm short of
-   the face, then slowly, stopping at 15 N. On 10.12. the first approach found the knob the same
+   the face, then slowly, stopping at 12 N. Both stay under the 18 N that slides the knob in
+   (below: the stop comes ~0.1 s late; at 0.02 rad/s and 12 N the sim's knob slid 1.6 mm in at
+   rate 4 and 3.7 mm, keyed, at rate 8). On 10.12. the first approach found the knob the same
    way (it stopped on 32 N). The open touch comes first because the closed fingers are only
    16 mm wide. More than ~13 mm off, they land on the bar's rounded edge instead of the disc: a
    wrong depth, and in the sim the slanted push turned the knob past its unlock angle. Sliding
@@ -339,12 +341,25 @@ a T-Handle Cabinet Lock":
      from ICP; where that is off by *d*, the gripper leaves the door's arc by about
      *d*·(u(a) − u₀) (u: hinge → knob) and the door pushes the knob back along u. After the
      first 2° the task **measures the door's stiffness** along u (`probe`): it moves the knob
-     ±0.2 mm out and in (doubling up to ±2 mm until the force changes by 8 N). After each chunk
-     the radial force change since the door was shut, over that stiffness, is how far off the
-     arc the knob was; a least-squares fit of all the chunks so far, held to the ICP hinge
-     (σ 10 mm against the force's σ 5 N), moves the hinge for the next chunk. A force stop while
-     opening is one more such measurement: it refits and goes on, up to 3 in a row. Over 3 cm
-     from ICP's hinge, it stops: the cabinet's pose is wrong.
+     0.2 mm **out** only (doubling up to 2 mm until the force changes by 8 N), never in. After
+     each chunk the radial force change since the door was shut, over that stiffness, is how far
+     off the arc the knob was; a least-squares fit of all the chunks so far, held to the ICP
+     hinge (σ 10 mm against the force's σ 5 N), moves the hinge for the next chunk. A force stop
+     while opening is one more such measurement: it refits and goes on, up to 3 in a row. Over
+     3 cm from ICP's hinge, it stops: the cabinet's pose is wrong.
+   - **The knob is never pressed into the door.** u is the knob's own axis: pushing the arm
+     towards the hinge pushes the knob in. On the robot (11.12.) the knob slid in at ~18 N, and
+     pushed in too far the lock is keyed: only a key opens the door. In open3 the radial force
+     stayed at 14–19 N from 6° to 21° however far the fit moved the hinge: the knob was sliding,
+     the force no longer measured the arc's error, and the fit, reading it as one, ran to 34 mm
+     and stopped. Now:
+     - every chunk is watched for the radial force pressing the knob in (`Pressing`): over
+       `PUSH_STOP` (8 N) in two looks in a row it stops, draws the knob back out along u until
+       the arm pulls (`ease_out`), counts that as a measurement and refits;
+     - the arc is aimed `PULL` (4 N) outside the fitted door's (`HingeFit.pull`): the knob sits
+       on its outer stop, where the force is linear in the arc's error;
+     - the touch and the way in push the knob's face with at most 12 N (`TOUCH_FORCE`,
+       `GRASP_FORCE`; `KNOB_SLIDE` 18 N).
    - Waypoints every 0.25°, and more where a joint would move over 1° between two. Between two
      waypoints the arm moves joint-linearly, off the door's arc, and pulls on the knob across
      it; finer waypoints keep the force flat. Near 45° the wrist passes its singularity (joint 5
@@ -441,6 +456,57 @@ there.
 The sim models the door's give (`DOOR_PLAY_STIFF`, 15 N/mm, a guess: two spring slides under
 its hinge). Rigid, as it was, a path 0.1 mm off the door's arc pulled 80 N; the robot went to
 80° on a hinge known to ~1 cm. The probe measures the real one; the correction uses that.
+
+The sim's knob slides into the door along its axis (the joint `knob_in`, as on the robot):
+it holds up to `KNOB_PUSH` (18 N, real) as a stiff spring (stick-slip in `Latch`: MuJoCo's
+`frictionloss` creeps, 8 N pushed it fully in in 2 s), slides past it, stays in when let go,
+up to `KNOB_TRAVEL` (6 mm, a guess). Past `KNOB_KEYED` (3 mm, a guess) the lock is keyed: the
+shut door stays locked whatever the knob does. `state()["door"]` reports `knob_in_mm`,
+`knob_in_most_mm` and `keyed`. `--hinge DX DZ` (the server, `knob_demo`; `knob_sweep --hinge`)
+moves the door's hinge off the CAD's with the shut door where it was: the door swings about
+a line ICP can't see.
+
+`make knob-sweep KNOB_SWEEP_ARGS="--hinge --adapt on --rate 4"` (the hinge off the CAD's, the
+cabinet told right; rate 4: at 8 the stops come twice as late in sim time and the touch slid
+the knob in). Pressing: the most radial force pressing the knob in, per chunk; in: how far the
+sim's knob went in (mm, most):
+
+| hinge off (mm, towards the knob / out of the front) | opened | chunk force mean / max | hinge moved | pressing | knob in |
+|---|---|---|---|---|---|
+| 0 / 0 | 90° | 5 / 12 N | 0.9 mm | 0.4 N | 0.21 mm |
+| ±15 / 0, 0 / ±15 | 90° | 7–8 / 12–21 N | 14–16 mm | 0–8 N | 0.19–0.24 mm |
+| ±15 / ±15 | 90° | 6–11 / 12–36 N | 20–22 mm | 3–9 N | 0.19–0.25 mm |
+| 0 / +30 | 90° | 9 / 43 N | 29 mm | 11 N | 0.26 mm |
+| +30 / 0 | stopped at 52° | – | over 30 mm (`HINGE_MAX`) | – | 0.22 mm |
+
+The knob is never pushed past its friction (0.2–0.3 mm is the stuck knob's give) and never
+keyed. The estimator from before this change, with the same gentle touch, does the same in 9 of
+10: the sim's force has no drift and its knob gives 0.36 mm before it slides, so the old fit
+converged before it pressed long. At 0 / +30 it peaked at 72 N and pushed the knob 1.2 mm in
+(new: 43 N, 0.26 mm). The robot's failure (a force pinned at 18 N while the fit ran away) needs
+sustained pressing, which `Pressing` now stops at 8 N.
+
+### The force estimate's drift
+
+The robot's `tcp_force` moves with the arm's pose when nothing touches it (11.12.,
+`payload_kg` 0: z −40 N over the swing). `--measure-drift FILE` (`make knob-drift`): after the
+door is open and the fingers let go, the arm sweeps the door's arc back to shut and open again
+in free air, `DRIFT_BACK` (9 cm, as far out as "in front of the knob": 12 cm has no IK near
+shut) along the gripper's axis, a waypoint every 5° (`DRIFT_EVERY`; 0.25° took ~70 s to solve),
+still every 10° (`DRIFT_STEP`), and saves the force there. The door stays open, the arc is
+outside its swing: 8 cm from the cell at least, the arm 1.8 cm from itself (`knob_plan`'s
+check, a test). Watched at 30 N (`DRIFT_LIMIT`). `--drift FILE`: `Drift` takes the estimate's
+change since shut out of what the hinge fit and `Pressing` read. In the sim the estimate has no
+drift (the table reads 0).
+
+### Replaying a recorded run
+
+`python -m mujoco_cell.replay CAPTURE_DIR turn15b open3 open5 --cabinet DX DY YAW [UP]` drives
+the sim's arm through the joints the robot reported (`calls.jsonl`'s `state` samples, as timed
+trajectories), holding the knob from the first run's first pose, and prints at each
+`chunk_done` the radial force the robot read and the one the sim reads (each from its own force
+at `open_start`), and how far the sim's knob went in. `--hinge DX DZ` puts the door's hinge off
+the CAD's.
 
 The arm shape is the robot's: `GRIP_SEED` and `FAR_SEED` are the joints of the real grip and far
 look. From them, the sim's far look comes out within about 1.4° per joint of the robot's.

@@ -16,6 +16,7 @@ turn it clockwise to its end stop, and pull the door open holding it.
     python -m mujoco_cell.knob_demo --as-found --told 0 0.01 0
                                                           the task told the cabinet 1 cm off where
                                                           it is (the localisation's error)
+    ... --hinge 0.015 0                                   the door's hinge 1.5 cm off the CAD's
     ... --no-adapt                                        the hinge not corrected from the force
 
 Many errors at once, in parallel: ``python -m mujoco_cell.knob_sweep`` (make knob-sweep).
@@ -53,12 +54,17 @@ def run_case(
     adapt: bool = True,
     viewer: bool = False,
     eye: float = 0.0,
+    hinge=(0.0, 0.0),
+    measure: bool = False,
+    drift=None,
 ) -> dict:
     """
     One run of the task in the cell: the cabinet at ``cabinet`` (DX DY YAW from the CAD, or
     ``None``), the task told ``cabinet + told`` (the localisation's error; ``None``: none).
     ``eye``: the camera's pose reported this far off along its x (m, sideways at the looks: the
-    hand-eye calibration's error), so the looks see the knob that far off sideways.
+    hand-eye calibration's error), so the looks see the knob that far off sideways. ``hinge``:
+    the door's hinge off the CAD's (m, door frame: ``world.build``'s ``hinge_shift``), unknown
+    to the task (ICP sees the door, not its hinge). ``measure``, ``drift``: ``open_by_knob``'s.
     Returns the task's ``out``, or ``{"error": why}``.
     """
     real = list(cabinet) if cabinet is not None else None
@@ -67,7 +73,8 @@ def run_case(
         belief = [b + e for b, e in zip(base, told)]
     else:
         belief = real
-    model, data = w.build(**knob_cell(knob), cabinet=w.cabinet_offset(*real) if real else None)
+    model, data = w.build(**knob_cell(knob), cabinet=w.cabinet_offset(*real) if real else None,
+                          hinge_shift=hinge)  # fmt: skip
     hw = MujocoHardware(model, data)
     hw.rate = rate
     hw.eye_error[0, 3] = eye
@@ -81,7 +88,8 @@ def run_case(
             cell = DoorCell.load()
             cab = cabinet_offset(cell, *belief) if belief else None
             hw_client = HardwareClient(f"http://localhost:{port}", timeout=120)
-            result.update(open_by_knob(hw_client, cell, cabinet=cab, end_deg=open_deg, adapt=adapt))
+            result.update(open_by_knob(hw_client, cell, cabinet=cab, end_deg=open_deg, adapt=adapt,
+                                       measure=measure, drift=drift))  # fmt: skip
             logging.info("done: %s", result)
         except (DoorError, HardwareError) as err:
             logging.error("stopped: %s", err)
@@ -128,13 +136,17 @@ def main(argv: list[str] | None = None) -> None:
     )
     ap.add_argument("--eye", type=float, default=0.0, metavar="DX",
                     help="the camera reported this far off sideways (m)")  # fmt: skip
+    ap.add_argument("--hinge", nargs=2, type=float, default=[0.0, 0.0], metavar=("DX", "DZ"),
+                    help="the door's hinge off the CAD's (m: towards the knob, out of the "
+                         "door's front), the task not told")  # fmt: skip
     ap.add_argument("--no-adapt", action="store_true", help="don't correct the hinge from force")
     args = ap.parse_args(argv)
     if args.as_found:
         args.cabinet = AS_FOUND
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     run_case(args.cabinet, args.told, args.knob, args.rate, args.port, args.open_deg,
-             not args.no_adapt, viewer=not args.headless, eye=args.eye)  # fmt: skip
+             not args.no_adapt, viewer=not args.headless, eye=args.eye,
+             hinge=args.hinge)  # fmt: skip
 
 
 if __name__ == "__main__":

@@ -4,6 +4,24 @@ Newest first. One line per change that matters to a teammate or the jury.
 
 ## [Unreleased]
 
+- `make knob-drift` (`--measure-drift FILE`): after the door, the arm sweeps its arc in free air
+  and records the force estimate's drift with the pose; `--drift FILE` takes it out of what the
+  hinge correction and the pressing watch read.
+- The knob task never presses the knob into the door. On the robot (11.12.) the knob slid in
+  at ~18 N, and pushed in too far the lock is keyed (only a key opens it). In open3 the radial
+  force sat at 14–19 N from 6° to 21° while the hinge fit ran to 34 mm and stopped: the knob was
+  sliding, so the force no longer measured the arc's error.
+  - Each door chunk is watched for the knob being pressed in (`Pressing`, 8 N). It stops, eases
+    the knob back out until the arm pulls (`ease_out`), and refits.
+  - The arc is aimed to pull the knob out by 4 N (`PULL`).
+  - The stiffness probe moves outward only.
+  - The touch is slower (~3 mm/s) and stops at 8 N; the way in stops at 12 N. A 12 N stop at
+    16 mm/s slid the sim's knob 1.6–3.7 mm in and keyed the lock.
+- The MuJoCo knob slides into the door past 18 N (stick-slip: `KNOB_PUSH`). Pushed past 3 mm
+  (a guess), the lock is keyed. `state()["door"]` reports `knob_in_mm` and `keyed`. `--hinge DX
+  DZ` puts the door's hinge off the CAD's (server, `knob_demo`, `knob_sweep --hinge`).
+- `python -m mujoco_cell.replay`: drive the sim through a recorded run's joints and compare its
+  radial force with the robot's.
 - The knob task is faster: every path is one timed `run_trajectory`, not a `move_path` that
   stops at each waypoint. On the robot's clock the door 0 → 90° takes 51 s (was 150 s), the turn
   2.6 s (5.7). The touch backs off in one slow watched motion, not ~20 steps. On the robot the

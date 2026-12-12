@@ -79,7 +79,8 @@ sim so far. On the hardware PC:
    ```
 4. Watch for these, in order:
    - **The open touch.** "the fingers open met something … deep" means a finger landed on
-     the bar's front: is the force stop gentle (`TOUCH_FORCE` 12 N, peak < ~35 N)? Or
+     the bar's front: is the force stop gentle (`GRASP_FORCE` 12 N, peak under the 18 N that
+     slides the knob in)? Or
      "nothing in their way": the bar is between the fingers.
    - **The closed touch.** `touch_mm` is the depth from the plane; expect a few mm.
    - **The grip.** "gripped X mm off-centre (… read …): ±1, by the force ±N N". Check that the
@@ -87,7 +88,19 @@ sim so far. On the hardware PC:
      the side force over 10 N. If the force is under 10 N, it falls back to comparing the
      readings. `grip_shift_mm` at the end is how far the look was off (10.12.: ~17 mm).
    - **The turn and the door:** `stiffness_n_mm`, `radial_n`, `hinge_mm`, `force_peaks`.
-5. If it all holds: `--open-deg 90` at 10 %, then `--scale 0.5`, then 1.
+5. If it all holds: `--open-deg 90` at 10 %, then `--scale 0.5`, then 1. **Measure the force
+   drift in the same runs** (no run of its own): `make knob-drift` is `make knob` and then,
+   after letting go, the door's arc swept back to shut and open again in free air, 9 cm out,
+   still every 10° (≈1–1.5 min at 100 %, the sweep at the free moves' speed), saved to
+   `DRIFT_FILE` (`data/knob_drift.json`):
+   ```bash
+   make knob-drift URL=http://localhost:8080 DRIFT_FILE=data/knob_drift_50.json KNOB_ARGS="--confirm --scale 0.5 --cabinet DX DY YAW" 2>&1 | tee knob_50pct.log
+   ```
+   The next run takes it out of the force: `KNOB_ARGS="... --drift data/knob_drift_50.json"`.
+   One sweep is enough for the table (down and up are two readings at each angle: if they
+   differ by more than a few N, the estimate isn't repeatable and the table won't help). The
+   minimum for the last slot: the 10 % try to 20° (`knob-drift` too: a 20° sweep, ~20 s), one
+   run to 90° with `knob-drift`, and if time is left one with `--drift` to see `radial_n` flat.
 6. Bring the logs back (not as `*.zip` in the repo root), and put the measured numbers in
    `knob.yaml` / the constants: the face → edge gap (`EDGE_DEEPER` assumes ~20 mm),
    `TOUCH_FORCE`, `SIDE_FORCE` and `TURN_TORQUE`.
@@ -140,7 +153,8 @@ RViz (`plan.rviz`) shows three things:
   MoveIt the arm turns joint 4 at home first (`wrist_first`).
 - **Depth by touch** (`touch`). The square look can't see the knob's depth and the D455 has
   none at 18 cm: it came from ICP's plane, and 5 mm off the fingers closed on nothing. Going in
-  along the axis, the closed fingers feel the key cylinder's face (slow, stop at 12 N, back off
+  along the axis, the closed fingers feel the key cylinder's face (slow, ~3 mm/s, stop at 8 N: under
+  the 18 N that slides the knob in; back off
   slowly in one watched motion until under 4 N), then out, open, grip at that depth. Not when sliding up from
   below (the CAD cabinet position): there the depth is the plane's.
 - **Sideways by touch, centred by the gap** (`grasp`, `in_reach`). On 10.12. the looks were
@@ -154,7 +168,7 @@ RViz (`plan.rviz`) shows three things:
   2. Once nothing is in the way, the **closed** touch takes the depth. It comes second because
      more than ~13 mm off, the 16 mm closed fingers hit the bar's rounded edge: a wrong depth,
      and in the sim the push turned the knob past unlock.
-  3. In: fast to 5 mm short of the face, then slow, stopped at 15 N (was 82 N at full speed).
+  3. In: fast to 5 mm short of the face, then slow, stopped at 12 N (was 82 N at full speed).
   4. Close. The 2FG7's fingers are coupled, so off-centre by e it reads bar + 2|e|, and the force
      on the tool points to the bar's side. If the reading is > 1.5 mm too wide: open, move over
      by half the excess towards the force (> 10 N), and close again (up to 3 times).
@@ -192,13 +206,37 @@ RViz (`plan.rviz`) shows three things:
   the next chunk went from the wrong place: 115 N, grip lost; maybe 10.12.'s "not_started" too).
   After each chunk the grip is checked: −1 mm read means slipping, so it squeezes once with 80 N;
   lost means let go, back out, stop.
-- **Hinge from the force** (`HingeFit`, `probe`). After the first 2° the knob is moved ±0.2 mm
-  along u (hinge → knob; doubled to ±2 mm until 8 N) to measure the door's stiffness. After each
+- **Hinge from the force** (`HingeFit`, `probe`). After the first 2° the knob is moved 0.2 mm
+  out along u (hinge → knob; doubled to 2 mm until 8 N; never in: that pushes the knob into the
+  door) to measure the door's stiffness. After each
   chunk, the radial force change since shut over that stiffness = how far off the door's arc the
   knob was (`g·d`, g = u(a) − u₀); a least-squares fit over all chunks, held to ICP's hinge
   (σ 10 mm vs force σ 5 N), moves the hinge for the next chunk. A force stop while opening is
   one more measurement: refit and go on (3 in a row at most). > 3 cm from ICP: stop. Near shut
   only the error across the door shows (and only it matters there); the rest by ~30°.
+- **Never press the knob in** (11.12., data_1.zip). The knob has axial play: it slides into
+  the door at ~18 N, and pushed in too far the lock is keyed (the user: only a key opens it).
+  u, the knob's radius from the hinge, *is* its axis. The real fit failed because of it: in
+  open3 the radial force read +13.7, +19.4, +19.2, +17.8 N at 6/11/16/21° (on the tool,
+  outwards = pressing in) while the fit moved the hinge 0.9 → 6.6 → 10.4 → 19.9 mm, then 34 mm
+  at 26°, over `HINGE_MAX`: a force pinned at the slide's friction, read as a growing arc error.
+  The live probe saw the same (±0.2 mm: 20.6 / 25.8 N; ±0.4: 9.6 / 24.3: the inward side capped).
+  Now `Pressing` stops a chunk at 8 N pressing in and `ease_out` draws the knob back out; the
+  arc is aimed 4 N outwards (`PULL`); the probe moves outward only; the touch is ~3 mm/s and
+  stops at 8 N (a 12 N stop at 16 mm/s pushed the sim's knob 1.6–3.7 mm in: keyed).
+- **Hinge sweep** (`knob_sweep --hinge`, rate 4, docs/mujoco.md): the hinge ±15 mm off in
+  either direction or both, and 30 mm out of the front: open to 90°, the knob ≤ 0.26 mm in,
+  never keyed; 30 mm towards the knob stops at `HINGE_MAX`. The old estimator did the same in
+  the clean sim except at 0 / +30 (72 N, knob 1.2 mm in).
+- **Replaying 11.12. in the sim** (`mujoco_cell.replay`, turn15b → open3 → open5, the placed
+  cabinet 57.1/33.6 mm, −1.6°, up 5.1). The turn replays well: the knob to −10.1°, unlocked,
+  forces of a few N like the robot's. The door doesn't: with the CAD hinge the robot's joints
+  pull the sim's knob out (up to −70 N by 21°), where the robot read +18 N pressing. A 5×5 grid
+  of hinge offsets (±30 mm, door frame) matched no better than 24 N rms. The robot's radial
+  force rises to 33–45 N at 30–45° (above what the knob's friction allows) and the z force
+  drifted −40 N over the same swing (`payload_kg` 0): past ~20° the estimate's drift is as big
+  as the signal. So the replay can't tell the real hinge; set the payload before trusting the
+  force past 20°.
 - **ICP error tolerance** (`make knob-sweep`, sim, the cabinet as on 10.12., the task told it
   off; see docs/mujoco.md for the table): with the correction, ±1 cm in x or y and ±1° yaw open
   to 90°; without, 1 cm fails (force stop at 45–55°). ±2° yaw fails at the turn in the rigid sim
@@ -245,6 +283,14 @@ RViz (`plan.rviz`) shows three things:
 
 ## Open items / before the robot
 
+- **The force drift** (`Drift`, `knob-drift`): measured in free air 9 cm out of the knob's
+  path, the arm's pose a little off the one holding the knob; untried on the robot.
+- **Ask / measure on the lock:** how far the knob goes in before it is keyed (`KNOB_KEYED`,
+  3 mm, a guess) and its travel (`KNOB_TRAVEL`, 6 mm). Was the lock keyed after 11.12.?
+- **On the robot, untried: `Pressing` and `ease_out`.** At 10 %, log `pressed_n` and
+  `eased_mm`. With `payload_kg` 0 the drift may trip it (the radial force read 33–45 N at
+  30–45° in open5): set the payload first. A stop eases the knob *out*, the safe way.
+
 - **Measure** and put in `knob.yaml`:
   - the bar's thickness (8 mm is derived from the grip reading) and length (55, a guess);
   - `disc_height_mm` (24, a guess): it sets the distance along the camera's ray.
@@ -254,7 +300,7 @@ RViz (`plan.rviz`) shows three things:
 - **On the robot, untried: the sideways search and centring.** At 10 %:
   - Check that the real 2FG7 stops both fingers when one meets the bar off-centre (assumed,
     from 10.12.'s 53.2 mm read and 25 N sideways). Its reading then gives the offset.
-  - Check that an open finger landing on the bar's front stops at `TOUCH_FORCE` (12 N) with no
+  - Check that an open finger landing on the bar's front stops at `GRASP_FORCE` (12 N) with no
     harm.
   - Log `grip_shift_mm` and `grip_mm` from the task's output.
 - **Grip slip past ~70°** (real, with 40 N). The task now grips with 60 N and squeezes with 80
@@ -268,7 +314,7 @@ RViz (`plan.rviz`) shows three things:
   if that matters.
 - The pads' friction and the lock's unlock angle in the sim are guesses.
 - **On the robot, untried:** the touch (start at 10 %: the closed fingers push the knob at
-  up to 12 N; `TOUCH_FORCE` against the real noise, ~1–4 N at rest), the probe (±0.2–2 mm while
+  up to 8 N; `TOUCH_FORCE` against the real noise, ~1–4 N at rest), the probe (0.2–2 mm out while
   holding the door) and the hinge correction. Log `radial_n`, `stiffness_n_mm`, `hinge_mm`,
   `touch_mm` from the task's output. With `payload_kg` 0 the force drifts ~30 N in slow moves:
   that goes straight into the hinge fit (`FORCE_SIGMA` 5 N assumes less): set the payload.
