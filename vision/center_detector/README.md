@@ -34,6 +34,9 @@ Our model also answers `not found` where the other part's output is as strong at
 so the lock is never reported on the nut, nor the nut on the lock (both may be in one view).
 YOLOE's nut examples also match the key cylinder and bright metal inside the bottle hole, so it
 is not used for the nut. Use the stage too: door closed, look for the handle; door open, the nut.
+`predict.locate(..., only="handle_center")` (or `"nut_center"`) does this: the other output is then
+ignored, so it can no longer veto the part. Without it, in dim light the nut output can fire on
+the lock and hide it.
 
 ## How well it works (10 Dec)
 
@@ -56,6 +59,32 @@ Each output also stays quiet on the other part: on the nut frames the handle out
 0.32, on the handle frames the nut output at 0.16 (frames it trained on, so the true margin is
 probably a little smaller). Before 10 Dec each output was only trained on its own part's images
 and fired on both; `tests/test_center_detector.py` now checks this.
+
+## Dim light (11 Dec model)
+
+The lighting in the cell is unknown, so the model was retrained with brightness 0.3-2x, gamma
+0.6-1.7 and colour tints (was 0.7-1.3x). Tested on the 29 D405 lock frames of 10 Dec, darkened
+or tinted in software (lock found / false nut on it):
+
+| Light | Before | Now |
+|---|---|---|
+| as recorded | 29 / 0 | 29 / 0 |
+| x0.25 | 4 / 9 | 25 / 1 |
+| x0.4 | 16 / 4 | 27 / 0 |
+| x0.6 | 26 / 2 | 28 / 0 |
+| gamma 1.6 | 21 / 0 | 25 / 0 |
+| warm, cool | 27 / 1, 27 / 0 | 29 / 0, 29 / 0 |
+
+Real nut frames: the dark close-up session 15/15 found (was 8/15), the other 15/15 (was 14/15).
+Held out by session (median, within 10 px): handle day 1 (53) 4.1 px, 83 % (was 6.5 px, 66 %);
+nut day 1 (15) 3.0 px, 87 % (was 4.8 px, 80 %); the small sessions about the same. The old
+numbers were scored without the sub-pixel peak, so part of the gain is that. The 37 robot D455
+frames without either part peak at 0.009 (handle) and 0.006 (nut). The table above (10 Dec) is the old model;
+its 50 px and threshold columns were not re-run. Darkened frames are not a dimmed cell: check
+on D455 frames with the lights down.
+
+The ring model was retrained the same way and kept as it was: its distance got worse (diameter
+error 5.8 % instead of 4.3 %) for no gain in its centre.
 
 ## Data and labels
 
@@ -101,7 +130,22 @@ an RTX 4050 laptop GPU; output in `runs/` (not committed).
 ring as an ellipse. Its size gives the distance with no depth (`fx * 14.5 mm / diameter`), also
 closer than the D455's minimum range. Held out (32 D405 frames, one session): centre 2.3 px,
 distance about 6 % (90 % within 17 %); about 11 % on harder unseen frames. Use it to confirm the
-distance, not to drive into contact. Not yet tested on D455 frames.
+distance, not to drive into contact.
+
+On the robot's D455 (9 close looks of 11 Dec, run through `aruco_knob.see`): the edge fit takes
+over on 8 of 9, the ring's distance is 3 % short of the marker plane (median 0.968, worst 0.959),
+and repeat looks from one spot agree within 1-2 mm. A ring retrained with 8 of these frames
+gave the same knob points (within 0.7 mm), so it was not swapped in. The 3 pose2 frames where
+the detector peaks on the fence (0.39-0.43) are rejected by `see` (seen 73-77 deg off square).
+
+`live_check.py` reports the ring's centre as the lock point (depth and base-frame point taken there):
+on the 10 Dec D405 frames the detector's point sits 2-3 px low on front views and on the rim
+highlight on side views. The detector only seeds the crop; if the ring lands more than 24 px
+away (`ring.REACH`, its training range) the detector's point is kept and `ring_far` is set.
+Where the depth has no value at that point (the D455 closer than about 0.5 m), the distance comes
+from the ring's size instead and `depth_from` is `ring`. On the D405 frames that distance is 5-15 %
+off the depth (short on front views, long on side views): about 2-4 cm at 0.3 m. Not enough to
+drive into contact.
 
 ```bash
 python vision/center_detector/live_check.py -n 5   # on the hardware PC, robot still

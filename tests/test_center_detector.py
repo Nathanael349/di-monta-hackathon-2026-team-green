@@ -31,6 +31,25 @@ def test_peak_maps_back_to_the_input_image():
     assert hits["nut_center"] is None  # its heatmap is flat: not found
 
 
+def test_peak_between_cells_is_found_to_a_fraction_of_a_cell():
+    yy, xx = np.mgrid[:90, :160]
+    hm = np.exp(-((xx - 40.3) ** 2 + (yy - 29.6) ** 2) / (2 * 1.5**2))  # the training target
+    x, y, _ = t.peak(hm)
+    assert abs(x - 40.3) < 0.05 and abs(y - 29.6) < 0.05
+
+
+def test_stage_keeps_the_lock_when_the_nut_output_also_fires_there():
+    def net(_x):  # dim light: both outputs peak on the lock, the nut one higher
+        heat = torch.zeros(1, 2, t.H // t.STRIDE, t.W // t.STRIDE)
+        heat[0, 0, 30, 40], heat[0, 1, 30, 40] = 0.6, 0.7
+        return heat
+
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    assert predict.locate((t, net), frame)["handle_center"] is None
+    hits = predict.locate((t, net), frame, only="handle_center")
+    assert hits["handle_center"] is not None and hits["nut_center"] is None
+
+
 def test_low_peak_is_not_found():
     hits = predict.locate(fake_model((40, 30), 0.1), np.zeros((720, 1280, 3), np.uint8))
     assert hits["handle_center"] is None
@@ -88,8 +107,9 @@ def test_live_check_on_a_cell_style_frame(tmp_path):
     import json
 
     import cv2
-    import live_check
     import ring
+
+    import live_check
 
     base = FRAMES / "handle_day1/20261209T155549_665262Z_043"
     m = json.loads(Path(f"{base}_meta.json").read_text())
@@ -119,6 +139,15 @@ def test_live_check_on_a_cell_style_frame(tmp_path):
     rep = live_check.check(FakeHw(), predict.load(MODEL), ring.load(), tmp_path)
     h = rep["handle_center"]
     assert abs(h["pixel"][0] - 499) < 20 and abs(h["pixel"][1] - 322) < 20
+    assert h["pixel"] == h["ring_px"][:2] and "ring_far" not in h  # the ring's centre is the lock
     assert rep["nut_center"] == "not found"
     assert 0.5 * h["depth_m"] < h["ring_distance_m"] < 1.5 * h["depth_m"]
     assert len(list(tmp_path.glob("*_overlay.jpg"))) == 1
+
+    frame["depth"] = np.zeros_like(frame["depth"])  # D455 too close: no depth at all
+    h = live_check.check(FakeHw(), predict.load(MODEL), ring.load(), tmp_path)["handle_center"]
+    assert h["depth_from"] == "ring" and h["depth_m"] == h["ring_distance_m"]
+
+    frame["depth"] = np.full_like(frame["depth"], round(2.5 / frame["depth_scale"]))
+    rep = live_check.check(FakeHw(), predict.load(MODEL), ring.load(), tmp_path)
+    assert rep["handle_center"].startswith("not found")  # a lock-sized ring 2.5 m away: not it

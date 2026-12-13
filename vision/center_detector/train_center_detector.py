@@ -92,11 +92,13 @@ def augment(rgb, xy):
     )
     xy = cv2.perspectiveTransform(xy[None, None].astype(np.float64), m)[0, 0].astype(np.float32)
     f = image.astype(np.float32) / 255
-    f = np.clip((f - 0.5) * random.uniform(0.8, 1.2) + 0.5, 0, 1)
-    f = np.clip(f * random.uniform(0.7, 1.3), 0, 1)
-    f = np.clip(f ** random.uniform(0.8, 1.25), 0, 1)
-    f *= np.array([random.uniform(0.9, 1.1) for _ in range(3)], np.float32)
-    f += np.random.normal(0, random.uniform(0, 0.02), f.shape).astype(np.float32)
+    # light: the cell's lighting is unknown and the live frames were dim (lock found on 16/29 at
+    # 0.4x with the old 0.7-1.3x range), so cover 0.3-2x, shadows lifted or crushed, tints
+    f = np.clip((f - 0.5) * random.uniform(0.7, 1.3) + 0.5, 0, 1)
+    f = np.clip(f * np.exp(random.uniform(np.log(0.3), np.log(2.0))), 0, 1)
+    f = np.clip(f ** np.exp(random.uniform(np.log(0.6), np.log(1.7))), 0, 1)
+    f *= np.array([random.uniform(0.75, 1.25) for _ in range(3)], np.float32)
+    f += np.random.normal(0, random.uniform(0, 0.03), f.shape).astype(np.float32)
     image = np.clip(f * 255, 0, 255).astype(np.uint8)
     if random.random() < 0.2:
         image = cv2.GaussianBlur(image, (0, 0), random.uniform(0.4, 1.0))
@@ -186,20 +188,34 @@ class Net(nn.Module):
         return self.head(up)
 
 
+def peak(hm):
+    """Heatmap peak to a fraction of a cell: (x, y) in cells, height. A parabola through the log
+    of the 3 cells each way is exact for the Gaussian the targets are drawn with."""
+    iy, ix = np.unravel_index(hm.argmax(), hm.shape)
+    xy = [float(ix), float(iy)]
+    for d, (i, n) in enumerate(((ix, hm.shape[1]), (iy, hm.shape[0]))):
+        if 0 < i < n - 1:
+            at = (lambda j: hm[iy, j]) if d == 0 else (lambda j: hm[j, ix])
+            a, b, c = (np.log(max(float(at(j)), 1e-6)) for j in (i - 1, i, i + 1))
+            if a - 2 * b + c < 0:
+                xy[d] += float(np.clip(0.5 * (a - c) / (a - 2 * b + c), -0.5, 0.5))
+    return xy[0], xy[1], float(hm[iy, ix])
+
+
 @torch.no_grad()
 def infer(model, r, device):
     rgb, xy = prep(r)
     x = torch.from_numpy(features(rgb))[None].to(device)
     out = model(x)[0].float().cpu().numpy()
     k = TARGETS.index(r["target"])
-    iy, ix = np.unravel_index(out[k].argmax(), out[k].shape)
-    p = np.array([ix * STRIDE, iy * STRIDE], np.float32)
+    fx, fy, height = peak(out[k])
+    p = np.array([fx * STRIDE, fy * STRIDE], np.float32)
     h, w = np.asarray(Image.open(ROOT / r["image"]).size)[::-1]
     scale = min(W / w, H / h)
     ox = (W - round(w * scale)) // 2
     oy = (H - round(h * scale)) // 2
     p = (p - [ox, oy]) / scale
-    return p, float(out[k, iy, ix])
+    return p, height
 
 
 def make_model(device):

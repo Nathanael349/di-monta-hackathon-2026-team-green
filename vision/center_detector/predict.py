@@ -89,6 +89,26 @@ def _intrinsics(meta: dict) -> tuple[dict, float]:
     return meta["intrinsics"], meta["depth_scale"]
 
 
+def measure(hit: Hit, depth_raw: np.ndarray | None, meta: dict, z: float | None = None) -> None:
+    """Fill hit's depth and 3D points from the depth round hit.pixel (median of 7 x 7 px), or
+    from a distance z found another way (the ring's size)."""
+    u, v = hit.pixel
+    hit.depth_m = hit.point_cam = hit.point_base = None
+    k_, dscale = _intrinsics(meta)
+    if z is None:
+        win = depth_raw[max(0, int(v) - 3) : int(v) + 4, max(0, int(u) - 3) : int(u) + 4]
+        if (win > 0).sum() < 5:
+            return
+        z = float(np.median(win[win > 0])) * dscale
+    p = deproject(np.array([u]), np.array([v]), np.array([z]), k_)[0]
+    hit.depth_m, hit.point_cam = z, p.round(4).tolist()
+    if meta.get("camera_mount") == "wrist" and meta.get("extrinsics") is not None:
+        from team_solution.geometry import posture_to_matrix
+
+        t_base_cam = posture_to_matrix(meta["flange_posture"]) @ np.asarray(meta["extrinsics"])
+        hit.point_base = (t_base_cam[:3, :3] @ p + t_base_cam[:3, 3]).round(4).tolist()
+
+
 @torch.no_grad()
 def locate(
     model,
@@ -96,7 +116,10 @@ def locate(
     depth_raw: np.ndarray | None = None,
     meta: dict | None = None,
     min_peak: float | None = None,
+    only: str | None = None,
 ) -> dict[str, Hit | None]:
+    """only: the one part the task's stage allows (door shut: "handle_center", open: "nut_center").
+    Then the other output is ignored, so a false nut on the lock in dim light cannot hide it."""
     t, net = model
     rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
     h, w = rgb.shape[:2]
@@ -108,30 +131,22 @@ def locate(
     heat = net(torch.from_numpy(t.features(canvas))[None])[0].numpy()
     out = {}
     for k, target in enumerate(t.TARGETS):
+        if only is not None and target != only:
+            out[target] = None
+            continue
         iy, ix = np.unravel_index(heat[k].argmax(), heat[k].shape)
-        peak = float(heat[k, iy, ix])
+        fx, fy, peak = t.peak(heat[k])
         # lock or nut: where this output peaks, the other output must be weaker, else the spot is
         # the other part (both parts may be in view at once, so compare there, not image-wide)
-        other = max(float(heat[j, iy, ix]) for j in range(len(t.TARGETS)) if j != k)
+        others = (float(heat[j, iy, ix]) for j in range(len(t.TARGETS)) if j != k)
+        other = max(others) if only is None else -np.inf
         if peak < (MIN_PEAK[target] if min_peak is None else min_peak) or other >= peak:
             out[target] = None
             continue
-        u, v = (ix * t.STRIDE - ox) / scale, (iy * t.STRIDE - oy) / scale
+        u, v = (fx * t.STRIDE - ox) / scale, (fy * t.STRIDE - oy) / scale
         hit = Hit((float(u), float(v)), peak)
         if depth_raw is not None and meta is not None:
-            k_, dscale = _intrinsics(meta)
-            win = depth_raw[max(0, int(v) - 3) : int(v) + 4, max(0, int(u) - 3) : int(u) + 4]
-            if (win > 0).sum() >= 5:
-                z = float(np.median(win[win > 0])) * dscale
-                p = deproject(np.array([u]), np.array([v]), np.array([z]), k_)[0]
-                hit.depth_m, hit.point_cam = z, p.round(4).tolist()
-                if meta.get("camera_mount") == "wrist" and meta.get("extrinsics") is not None:
-                    from team_solution.geometry import posture_to_matrix
-
-                    t_base_cam = posture_to_matrix(meta["flange_posture"]) @ np.asarray(
-                        meta["extrinsics"]
-                    )
-                    hit.point_base = (t_base_cam[:3, :3] @ p + t_base_cam[:3, 3]).round(4).tolist()
+            measure(hit, depth_raw, meta)
         out[target] = hit
     return out
 
