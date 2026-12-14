@@ -847,3 +847,51 @@ def test_the_drift_sweep_reaches_the_arc_and_clears_the_cell():
     c = kp.clearance(w.cabinet_offset(*AS_FOUND))
     best = kp.follow(c, q, [90.0] * len(q), [0.0] * len(q), False)
     assert not kp.short(best), best
+
+
+def test_the_workflow_finds_the_knob_from_the_aruco_marker():
+    """``knob_workflow --find-only`` over HTTP at 11.12.'s cabinet, the marker 12 cm under the
+    knob: pose3 sees it at a slant, the square looks find the knob where it is, the cabinet's
+    turn from the marker's normal near the truth; every motion shown first."""
+    from team_solution import knob
+    from team_solution import knob_workflow as kw
+    from team_solution.door import cabinet_offset, cabinet_shift
+
+    cab = (0.0571, 0.0336, -1.594)
+    model, data = w.build(lock="thandle", gripper="2fg7", cabinet=w.cabinet_offset(*cab),
+                          aruco={})  # fmt: skip
+    truth = data.geom("knob_disc").xpos.copy()
+    hw = MujocoHardware(model, data)
+    hw.rate = 6.0
+    stop = threading.Event()
+    loop = threading.Thread(target=hw.loop, kwargs={"until": stop}, daemon=True)
+    loop.start()
+    hw.running.wait(5)
+    server = serve(hw, port=0)
+
+    class Seen(kw.Show):
+        paths, markers, looks = 0, [], 0
+
+        def path(self, joints):
+            Seen.paths += 1
+
+        def marker(self, frame, mk, where):
+            Seen.markers.append((where, mk))
+
+        def look(self, frame, cell, guess, got, why, label):
+            Seen.looks += got is not None
+
+    try:
+        client = HardwareClient(f"http://127.0.0.1:{server.server_address[1]}", timeout=60)
+        cell = knob.DoorCell.load()
+        out = kw.run(client, cell, aruco=kw.ARUCO, find_only=True, show=Seen())
+    finally:
+        server.shutdown()
+        stop.set()
+        loop.join(5)
+    assert Seen.markers[0][0] == "pose3" and Seen.markers[0][1] is not None
+    assert np.linalg.norm(np.subtract(out["knob"], truth) + 0.0005 * np.array(out["face_n"])) < 2e-3
+    real = cabinet_shift(cell, cabinet_offset(cell, *cab))
+    assert abs(out["cabinet"]["turn_deg"] - real["turn_deg"]) < 0.6
+    assert Seen.looks >= 2 and Seen.paths >= 6
+    assert np.allclose(hw.joints(), knob.HOME, atol=1e-6)

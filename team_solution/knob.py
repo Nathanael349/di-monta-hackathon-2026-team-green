@@ -511,12 +511,13 @@ class Look:
     view_deg: float  # the ray against the door's normal
 
 
-def look(frame: dict, cell: DoorCell, guess, t_flange_cam=None) -> Look:
+def look(frame: dict, cell: DoorCell, guess, t_flange_cam=None, roi: float = ROI) -> Look:
     """
     The knob in one frame: the disc's pixel, its ray onto the door's plane shifted out to the disc's
     face (the CAD's ``cell``), and the bar's direction. ``guess``: where the knob is thought to
-    be (base frame): the search starts at its pixel. Raises ``DoorError`` when a check fails: no
-    disc, a size that doesn't fit its distance, too slanted a view, a bar off upright.
+    be (base frame): the search starts at its pixel, ``roi`` (m) round it. Raises
+    ``DoorError`` when a check fails: no disc, a size that doesn't fit its distance, too slanted
+    a view, a bar off upright.
     """
     from team_solution.cabinet import flange_cam as hand_eye
     from team_solution.cabinet import frame_flange
@@ -529,16 +530,20 @@ def look(frame: dict, cell: DoorCell, guess, t_flange_cam=None) -> Look:
     uv = project(guess, t_bc, k)
     s0 = float(np.linalg.norm(np.asarray(guess) - t_bc[:3, 3]))
     r_px = k["fx"] * DISC_D / 2 / s0
-    half = int(k["fx"] * ROI / s0)
+    half = int(k["fx"] * roi / s0)
     disc = find_disc(np.asarray(frame["color"]), uv, r_px, half)
     if disc is None:
-        raise DoorError(f"no bright disc within {ROI * 100:g} cm of where the knob should be "
+        raise DoorError(f"no bright disc within {roi * 100:g} cm of where the knob should be "
                         f"(pixel {uv.round()})")  # fmt: skip
     p, s, ray = ray_plane(disc["u"], disc["v"], k, t_bc, n, d_face)
     view = float(np.arccos(min(1.0, abs(float(np.dot(n, ray))))))
     if view > MAX_VIEW:
         raise DoorError(f"the knob is seen {np.degrees(view):.0f} deg off the door's normal")
-    expect = k["fx"] * DISC_D / 2 / s
+    # the disc's mean radius in the image: its solid angle (cos of the ray against its normal)
+    # over the pixel's (cos^3 of the ray against the optical axis): off the image's middle a
+    # disc square to the camera looks bigger than at the middle (11 % at 25 deg)
+    cos_b = float(np.dot(ray, t_bc[:3, 2]))
+    expect = k["fx"] * DISC_D / 2 / s * np.sqrt(np.cos(view) / max(cos_b, 0.1) ** 3)
     if abs(disc["r"] / expect - 1) > SCALE_TOL:
         raise DoorError(f"the disc is {disc['r']:.1f} px across, {expect:.1f} px expected at "
                         f"{s:.3f} m: a wrong blob, plane or calibration")  # fmt: skip
@@ -554,16 +559,17 @@ def look(frame: dict, cell: DoorCell, guess, t_flange_cam=None) -> Look:
     return Look(p, along, s, (disc["u"], disc["v"], disc["r"]), float(np.degrees(view)))
 
 
-def detect(frame: dict, cell: DoorCell, guess, t_flange_cam=None) -> tuple[Look | None, str]:
+def detect(frame: dict, cell: DoorCell, guess, t_flange_cam=None,
+           roi: float = ROI) -> tuple[Look | None, str]:  # fmt: skip
     """``look``, but a failed check is the reason (``(None, why)``), not an error."""
     try:
-        return look(frame, cell, guess, t_flange_cam), ""
+        return look(frame, cell, guess, t_flange_cam, roi), ""
     except (DoorError, ValueError) as err:
         return None, str(err)
 
 
 def annotate(frame: dict, cell: DoorCell, guess, got: Look | None = None, why: str = "",
-             t_flange_cam=None, label: str = "") -> np.ndarray:  # fmt: skip
+             t_flange_cam=None, label: str = "", roi: float = ROI) -> np.ndarray:  # fmt: skip
     """
     The frame's colour image (RGB) with what the detector did drawn on it: the search box round
     where the knob was expected (grey), the disc it found (green circle and centre) and the bar
@@ -582,7 +588,7 @@ def annotate(frame: dict, cell: DoorCell, guess, got: Look | None = None, why: s
     font, lines = cv2.FONT_HERSHEY_SIMPLEX, [label] if label else []
     s0 = float(np.linalg.norm(np.asarray(guess) - t_bc[:3, 3]))
     if (np.linalg.inv(t_bc) @ np.r_[guess, 1.0])[2] > 0:  # in front of the camera
-        uv, half = project(guess, t_bc, k), int(k["fx"] * ROI / s0)
+        uv, half = project(guess, t_bc, k), int(k["fx"] * roi / s0)
         c = tuple(int(round(x)) for x in uv)
         cv2.rectangle(img, (c[0] - half, c[1] - half), (c[0] + half, c[1] + half), grey, 1)
         cv2.drawMarker(img, c, grey, cv2.MARKER_TILTED_CROSS, 12, 1)
@@ -1398,7 +1404,8 @@ def grasp(hw, cell: DoorCell, disc, along, p: Plan, speed: float, out: dict | No
 def open_by_knob(hw, cell: DoorCell, *, cabinet=None, planner: Planner | None = None,
                  confirm=None, scale: float = 1.0, end_deg: float = MAX_OPEN,
                  viz=None, seen=None, adapt: bool = True, drift: Drift | None = None,
-                 measure: bool = False) -> dict:  # fmt: skip
+                 measure: bool = False, found: Look | None = None,
+                 relook: bool = False) -> dict:  # fmt: skip
     """
     Run it on ``hw`` (``HardwareClient``, or anything with its methods). ``cell``: the CAD's
     poses; ``cabinet`` (4x4): where the cabinet really is, if known (the door's plane comes from
@@ -1409,13 +1416,16 @@ def open_by_knob(hw, cell: DoorCell, *, cabinet=None, planner: Planner | None = 
     factor (new motions: 0.1, then 0.5, then 1). ``adapt``: correct the hinge from the force as
     the door opens (``HingeFit``). ``drift``: the force estimate's drift with the pose
     (``Drift``), taken out of what the correction reads. ``measure``: after letting go, sweep the
-    arc in free air and measure it (``measure_drift``: ``out["drift"]``). Returns what it saw and
-    did: the two looks, the grip width, the door's angle, the force, the hinge's correction.
+    arc in free air and measure it (``measure_drift``: ``out["drift"]``). ``found``: the knob
+    already seen (``knob_workflow``'s square looks), the arm still there: no home, no far or near
+    look, straight in front of it (``relook``: the near look first, from there). Returns what it
+    saw and did: the two looks, the grip width, the door's angle, the force, the hinge's
+    correction.
     """
     if not 0 < scale <= 1:
         raise DoorError(f"speed scale {scale} must be in (0, 1]")
     confirm = confirm or (lambda step: None)
-    fast, slow = SPEED * scale, SLOW * scale
+    fast = SPEED * scale
     ref = cell
     if cabinet is not None:
         cell = ref.moved(np.asarray(cabinet, float))
@@ -1424,8 +1434,41 @@ def open_by_knob(hw, cell: DoorCell, *, cabinet=None, planner: Planner | None = 
     if viz is not None and viz.on:
         viz.follow(hw)
     out: dict = {}
-    n, _, up = door_plane(cell)
+    _, _, up = door_plane(cell)
 
+    if found is not None:
+        near = _found(hw, cell, found, relook, planner, fast, confirm, viz, seen)
+        out["near"], out["looks_apart_mm"] = near.disc.tolist(), None
+    else:
+        near = _looks(hw, cell, out, planner, fast, confirm, viz, seen)
+    out["bar_deg_off_up"] = round(float(np.degrees(np.arccos(near.along @ up))), 1)
+    return _grip_and_open(hw, cell, near, out, planner=planner, confirm=confirm, scale=scale,
+                          end_deg=end_deg, adapt=adapt, drift=drift, measure=measure)  # fmt: skip
+
+
+def _found(hw, cell, found: Look, relook: bool, planner, fast: float, confirm, viz,
+           seen) -> Look:  # fmt: skip
+    """``open_by_knob``'s start when the knob is already seen: the gripper open, and if
+    ``relook``, the near look from where the arm is."""
+    _check(hw.gripper("open"), "gripper open")
+    if not relook:
+        return found
+    q_near, square = near_look(cell, found.disc, _hand_eye(hw), hw.joints())
+    confirm(f"to the near look ({'square' if square else 'slanted'})")
+    _go(hw, planner, q_near, 0.0, fast, "near look")
+    near = _see(hw, cell, found.disc, viz, seen)
+    jump = float(np.linalg.norm(near.disc - found.disc))
+    log.info("the near look %.1f mm from the knob found", jump * 1000)
+    if jump > AGREE:
+        raise DoorError(f"the near look is {jump * 1000:.0f} mm from the knob found: a wrong "
+                        f"detection?")  # fmt: skip
+    return near
+
+
+def _looks(hw, cell, out: dict, planner, fast: float, confirm, viz, seen) -> Look:
+    """``open_by_knob``'s start: home, the far look at the CAD's knob, the near look at what
+    it found; the near one (``out``: both)."""
+    n, _, up = door_plane(cell)
     confirm("home, gripper open")
     _go(hw, planner, HOME, 0.0, fast, "home")
     _check(hw.gripper("open"), "gripper open")
@@ -1457,7 +1500,14 @@ def open_by_knob(hw, cell: DoorCell, *, cabinet=None, planner: Planner | None = 
             raise DoorError("the knob doesn't stay put between looks: a wrong detection?")
         near = again
     out["near"], out["looks_apart_mm"] = near.disc.tolist(), round(jump * 1000, 1)
-    out["bar_deg_off_up"] = round(float(np.degrees(np.arccos(near.along @ up))), 1)
+    return near
+
+
+def _grip_and_open(hw, cell: DoorCell, near: Look, out: dict, *, planner, confirm, scale: float,
+                   end_deg: float, adapt: bool, drift, measure: bool) -> dict:  # fmt: skip
+    """``open_by_knob`` from the knob seen (``near``): grip, turn, open, let go, home."""
+    fast, slow = SPEED * scale, SLOW * scale
+    n, _, up = door_plane(cell)
 
     # 3. in and grip: solved (and the whole task checked) before the fingers touch
     p, start = in_reach(cell, near.disc, near.along, end_deg)

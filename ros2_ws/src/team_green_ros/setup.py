@@ -24,6 +24,7 @@ setup(
             f"knob_task = {PKG}.knob_task:main",
             f"fit_view = {PKG}.fit_view:main",
             f"d455_view = {PKG}.d455_view:main",
+            f"knob_workflow = {PKG}.knob_workflow:main",
         ]
     },
 )

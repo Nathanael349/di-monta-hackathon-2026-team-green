@@ -1,0 +1,264 @@
+"""
+knob_workflow: ``team_solution.knob_workflow`` (marker -> face -> wrist 3 round -> the knob ->
+grip, turn, open) with what it is doing shown in RViz (``config/workflow.rviz``, started by
+``make knob-workflow``). Same arguments as ``python -m team_solution.knob_workflow``.
+
+    make knob-workflow URL=http://localhost:8080 WORKFLOW_ARGS="--confirm --scale 0.1"
+
+- ``/joint_states``: the arm, from the server (10 Hz), for the robot model;
+- ``/workflow/markers`` (``base_link``): the step and the last log lines (text); ICP's depth
+  (grey points), its face and knob (magenta), or the marker and the face's normal (blue); each
+  look's knob (yellow); the knob agreed (green, its axis); the hinge where the CAD puts it from
+  the knob (magenta) and the knob's arc as the door opens (orange); the motion running (cyan,
+  the TCP's path) and the ones before (grey);
+- ``/workflow/camera`` (Image): each look, annotated (the marker, the search, the disc found).
+
+It reaches the robot only through the hardware server (``HardwareClient``).
+"""
+
+from __future__ import annotations
+
+import logging
+import sys
+import threading
+from collections import deque
+
+import numpy as np
+import rclpy
+import rclpy.executors
+from geometry_msgs.msg import Point
+from rclpy.qos import DurabilityPolicy, QoSProfile
+from sensor_msgs.msg import Image, JointState
+from std_msgs.msg import ColorRGBA
+from visualization_msgs.msg import Marker, MarkerArray
+
+from team_solution import knob
+from team_solution import knob_workflow as kw
+from team_solution.door import DoorCell
+from team_solution.hw_client import HardwareClient, HardwareError
+from team_solution.joint_trajectory import JOINT_NAMES
+
+FRAME = "base_link"
+PAST = 40  # motions kept, grey
+WHITE, BLUE, YELLOW = (1, 1, 1, 1), (0.2, 0.5, 1, 1), (1, 0.85, 0.1, 0.9)
+GREEN, MAGENTA, ORANGE = (0.15, 0.9, 0.25, 1), (0.95, 0.2, 0.9, 0.9), (1, 0.55, 0.1, 0.9)
+CYAN, GREY = (0.1, 0.9, 0.95, 1), (0.6, 0.6, 0.6, 0.5)
+
+
+def _m(ns, i, kind, rgba, size, pos=(0, 0, 0), points=(), text="", rot=None) -> Marker:
+    m = Marker(ns=ns, id=i, type=kind, action=Marker.ADD, text=text)
+    m.header.frame_id = FRAME
+    m.pose.position.x, m.pose.position.y, m.pose.position.z = (float(v) for v in pos)
+    m.pose.orientation.w = 1.0
+    if rot is not None:  # 3x3 -> quaternion (x, y, z, w)
+        from team_solution.geometry import matrix_to_rotvec
+
+        v = matrix_to_rotvec(rot)
+        a = float(np.linalg.norm(v))
+        q = np.r_[np.sin(a / 2) * v / a, np.cos(a / 2)] if a > 1e-9 else np.r_[0, 0, 0, 1.0]
+        m.pose.orientation.x, m.pose.orientation.y, m.pose.orientation.z, m.pose.orientation.w = (
+            float(x) for x in q
+        )
+    m.scale.x, m.scale.y, m.scale.z = (float(v) for v in size)
+    m.color = ColorRGBA(**dict(zip("rgba", (float(c) for c in rgba), strict=True)))
+    m.points = [Point(x=float(p[0]), y=float(p[1]), z=float(p[2])) for p in points]
+    return m
+
+
+def _image(node, rgb: np.ndarray) -> Image:
+    c = np.ascontiguousarray(rgb[::2, ::2, :3], np.uint8)
+    msg = Image(height=c.shape[0], width=c.shape[1], encoding="rgb8", is_bigendian=0,
+                step=c.shape[1] * 3, data=c.tobytes())  # fmt: skip
+    msg.header.stamp, msg.header.frame_id = node.get_clock().now().to_msg(), "d455"
+    return msg
+
+
+class RvizShow(kw.Show):
+    """``team_solution.knob_workflow.Show`` for RViz."""
+
+    def __init__(self, node, cell: DoorCell, side: float = kw.ARUCO["side"]) -> None:
+        self.node, self.side = node, side
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.pub = node.create_publisher(MarkerArray, "/workflow/markers", latched)
+        self.cam = node.create_publisher(Image, "/workflow/camera", latched)
+        self.lock = threading.Lock()
+        self.all: dict = {}
+        self.lines: deque = deque(maxlen=5)
+        self.n_step, self.now = 0, "starting"
+        self.anchor = knob.nominal_disc(cell) + [0.0, 0.0, 0.45]
+        self.cell = cell
+        self.n_look, self.n_path = 0, 0
+        self._text()
+
+    def _put(self, *markers: Marker) -> None:
+        with self.lock:
+            for m in markers:
+                self.all[(m.ns, m.id)] = m
+            self.pub.publish(MarkerArray(markers=list(self.all.values())))
+
+    def _text(self) -> None:
+        text = f"STEP {self.n_step}: {self.now}\n" + "\n".join(self.lines)
+        self._put(_m("text", 0, Marker.TEXT_VIEW_FACING, WHITE, (0, 0, 0.035), self.anchor,
+                     text=text))  # fmt: skip
+
+    def step(self, text: str) -> None:
+        self.n_step += 1
+        self.now = text
+        self._text()
+
+    def log(self, line: str) -> None:
+        self.lines.append(line[:110])
+        self._text()
+
+    def marker(self, frame, mk, where) -> None:
+        import cv2
+
+        img = np.ascontiguousarray(frame["color"][..., :3]).copy()
+        label = f"{where}: marker " + ("found" if mk is not None else "NOT seen")
+        if mk is not None:
+            cv2.polylines(img, [mk.corners.round().astype(np.int32)], True, (40, 230, 60), 3)
+            label += f", {mk.distance:.2f} m, {mk.view_deg:.0f} deg off square"
+            h = self.side / 2
+            sq = [mk.t[:3, 3] + h * (a * mk.t[:3, 0] + b * mk.t[:3, 1])
+                  for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1), (-1, -1))]  # fmt: skip
+            c = mk.centre
+            self._put(
+                _m("marker", 0, Marker.LINE_STRIP, BLUE, (0.004, 0, 0), points=sq),
+                _m("marker", 1, Marker.ARROW, BLUE, (0.006, 0.012, 0.02),
+                   points=[c, c + 0.1 * mk.n]),
+                _m("marker", 2, Marker.TEXT_VIEW_FACING, BLUE, (0, 0, 0.025), c - [0, 0, 0.05],
+                   text=f"ArUco ({where})"),
+            )  # fmt: skip
+        cv2.putText(img, label, (12, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 0), 4)
+        cv2.putText(img, label, (12, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 1)
+        self.cam.publish(_image(self.node, img))
+
+    def icp(self, cell: DoorCell, cloud, rms, inliers) -> None:
+        from team_solution import cabinet
+
+        pts = cabinet.voxel_down(np.asarray(cloud), 0.012)
+        disc = knob.nominal_disc(cell)
+        n, _, up = knob.door_plane(cell)
+        a = np.cross(up, n)
+        edge = disc - knob.H_FACE * n
+        face = [edge + 0.1 * (sa * a + sb * up)
+                for sa, sb in ((-1, -1), (1, -1), (1, 1), (-1, 1), (-1, -1))]  # fmt: skip
+        self._put(
+            _m("icp", 0, Marker.POINTS, GREY, (0.005, 0.005, 0), points=pts),
+            _m("icp", 1, Marker.LINE_STRIP, MAGENTA, (0.004, 0, 0), points=face),
+            _m("icp", 2, Marker.SPHERE, MAGENTA, (0.02,) * 3, disc),
+            _m("icp", 3, Marker.ARROW, MAGENTA, (0.006, 0.012, 0.02),
+               points=[disc, disc + 0.1 * n]),
+            _m("icp", 4, Marker.TEXT_VIEW_FACING, MAGENTA, (0, 0, 0.025), disc - [0, 0, 0.06],
+               text=f"ICP's knob and face (rms {1000 * rms:.1f} mm, inliers {inliers:.2f})"),
+        )  # fmt: skip
+
+    def look(self, frame, cell, guess, got, why, label) -> None:
+        img = knob.annotate(frame, cell, guess, got, why, label=label, roi=kw.SEARCH_R)
+        self.cam.publish(_image(self.node, img))
+        if got is not None:
+            self.n_look += 1
+            self._put(_m("looks", self.n_look, Marker.SPHERE, YELLOW, (0.015,) * 3, got.disc))
+
+    def look_task(self, frame, guess, got, why) -> None:
+        img = knob.annotate(frame, self.cell, guess, got, why, label="the task's look")
+        self.cam.publish(_image(self.node, img))
+        if got is not None:
+            self.n_look += 1
+            self._put(_m("looks", self.n_look, Marker.SPHERE, GREEN, (0.012,) * 3, got.disc))
+
+    def knob(self, disc, n, along) -> None:
+        r = knob.frame_of(along, n, disc)[:3, :3]
+        d = knob.DISC_D
+        self._put(
+            _m("knob", 0, Marker.CYLINDER, GREEN, (d * 2, d * 2, 0.004), disc, rot=r),
+            _m("knob", 1, Marker.ARROW, GREEN, (0.005, 0.01, 0.015),
+               points=[disc - 0.05 * n, disc + 0.12 * n]),
+            _m("knob", 2, Marker.LINE_LIST, GREEN, (0.006, 0, 0),
+               points=[disc - knob.BAR_L / 2 * along, disc + knob.BAR_L / 2 * along]),
+            _m("knob", 3, Marker.TEXT_VIEW_FACING, GREEN, (0, 0, 0.025), disc + [0, 0, 0.06],
+               text="knob (agreed)"),
+        )  # fmt: skip
+
+    def cabinet(self, cell: DoorCell) -> None:
+        self.cell = cell
+        axis = cell.door_rot @ cell.hinge_axis
+        axis *= np.sign(axis[2]) or 1.0
+        lo, hi = cell.hinge + 0.235 * axis, cell.hinge + 1.915 * axis
+        disc_door = knob.AXIS_DOOR + knob.LOCK_ROT @ [0.0, 0.0, knob.H_FACE]
+        arc = [cell.door_point(disc_door, a) for a in np.arange(0.0, knob.MAX_OPEN + 1, 2.0)]
+        foot = cell.hinge + (arc[0] - cell.hinge) @ axis * axis
+        spokes = [p for a in (0.0, 45.0, 90.0) for p in (foot, cell.door_point(disc_door, a))]
+        self._put(
+            _m("hinge", 0, Marker.LINE_LIST, MAGENTA, (0.008, 0, 0), points=[lo, hi]),
+            _m("hinge", 1, Marker.TEXT_VIEW_FACING, MAGENTA, (0, 0, 0.025), hi + [0, 0, 0.03],
+               text="hinge (CAD, from the knob)"),
+            _m("door", 0, Marker.LINE_STRIP, ORANGE, (0.005, 0, 0), points=arc),
+            _m("door", 1, Marker.LINE_LIST, ORANGE, (0.002, 0, 0), points=spokes),
+            _m("door", 2, Marker.TEXT_VIEW_FACING, ORANGE, (0, 0, 0.025),
+               arc[len(arc) // 2] + [0, 0, 0.05], text="the knob's way, door 0-90 deg"),
+        )  # fmt: skip
+
+    def path(self, joints) -> None:
+        pts = kw.tcp_path([list(q) for q in joints])
+        with self.lock:
+            old = self.all.get(("path", 0))
+        if old is not None:
+            self.n_path += 1
+            old.ns, old.id = "past", self.n_path % PAST
+            old.color = ColorRGBA(r=0.6, g=0.6, b=0.6, a=0.5)
+            old.scale.x = 0.002
+            self._put(old)
+        self._put(_m("path", 0, Marker.LINE_STRIP, CYAN, (0.005, 0, 0), points=pts))
+
+
+class _ToShow(logging.Handler):
+    def __init__(self, show: RvizShow) -> None:
+        super().__init__(logging.INFO)
+        self.show = show
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.name.startswith("team_solution") and "arrived" not in record.getMessage():
+            self.show.log(record.getMessage())
+
+
+def main() -> None:
+    args = rclpy.utilities.remove_ros_args(sys.argv)[1:]
+    opts = kw.parser().parse_args(args)
+    rclpy.init()
+    node = rclpy.create_node("knob_workflow")
+    show = RvizShow(node, DoorCell.load(opts.cell), opts.marker_side)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    logging.getLogger().addHandler(_ToShow(show))
+    hw = HardwareClient(opts.url, timeout=10)
+    joints = node.create_publisher(JointState, "/joint_states", 10)
+
+    def tick() -> None:
+        try:
+            q = hw.joints()
+        except HardwareError:
+            return
+        msg = JointState(name=list(JOINT_NAMES), position=[float(v) for v in q])
+        msg.header.stamp = node.get_clock().now().to_msg()
+        joints.publish(msg)
+
+    node.create_timer(0.1, tick)
+    ex = rclpy.executors.SingleThreadedExecutor()
+    ex.add_node(node)
+    threading.Thread(target=ex.spin, daemon=True).start()
+    code = 1
+    try:
+        code = kw.main(args, show=show)
+        print("RViz stays up: Ctrl-C to close", flush=True)
+        threading.Event().wait()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        ex.shutdown()
+        node.destroy_node()
+        rclpy.try_shutdown()
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    main()

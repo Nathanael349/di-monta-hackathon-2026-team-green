@@ -517,6 +517,9 @@ def add_cabinet_args(ap: argparse.ArgumentParser) -> None:
         help="the T-handle lock and the 2FG7 (team_solution.knob's cell); DX DY: the "
         "knob moved from where the task thinks (m, towards the free edge, up)",
     )
+    ap.add_argument("--aruco", nargs="?", type=float, const=w.ARUCO["below"], metavar="BELOW",
+                    help="an ArUco marker (world.ARUCO) on the door's edge, BELOW m under the "
+                         "knob (team_solution.knob_workflow)")  # fmt: skip
 
 
 def knob_cell(knob) -> dict:
@@ -537,7 +540,8 @@ def main(argv: list[str] | None = None) -> None:
     args = ap.parse_args(argv)
 
     model, data = w.build(door_deg=args.door, cabinet=w.cabinet_offset(*args.cabinet),
-                          hinge_shift=args.hinge, **knob_cell(args.knob))  # fmt: skip
+                          hinge_shift=args.hinge, **knob_cell(args.knob),
+                          aruco=None if args.aruco is None else {"below": args.aruco})  # fmt: skip
     hw = MujocoHardware(model, data, points=args.points, depth_noise=args.depth_noise)
     server = serve(hw, args.port)
     url = f"http://localhost:{args.port}"

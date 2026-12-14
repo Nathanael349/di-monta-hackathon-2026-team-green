@@ -7,7 +7,7 @@ URL  ?= http://localhost:8080
 .PHONY: install-sim mujoco-model mujoco mujoco-headless mujoco-door ros-mujoco door door-cell door-plan
 .PHONY: door-moveit locate install-viz sweep collect collect-moving capture
 .PHONY: mujoco-knob mujoco-knob-cell knob knob-drift knob-moveit knob-plan knob-sweep
-.PHONY: icp-check icp-view d455-view
+.PHONY: icp-check icp-view d455-view knob-workflow
 
 # make door: DOOR_ARGS="--confirm --scale 0.1" (ask before each stage, 10 % speed)
 DOOR_ARGS ?=
@@ -64,6 +64,7 @@ help:
 	@echo "make knob-drift     the knob task, then the force drift swept in free air (DRIFT_FILE)"
 	@echo "make icp-check      ICP on recorded captures against the actual pose; make icp-view: in RViz"
 	@echo "make d455-view URL=...  the wrist camera live in RViz as you move the arm; Enter saves frames"
+	@echo "make knob-workflow URL=...  face (ICP, or --aruco) -> knob -> grip, turn, open, shown in RViz"
 	@echo "make knob-moveit URL=...  the same, free moves planned by MoveIt (make ros-mujoco first)"
 	@echo "make knob-plan      how close each move of the knob task comes to the cell and itself"
 	@echo "make knob-sweep     the knob task told the cabinet a little off (ICP's error), ~30 min"
@@ -255,6 +256,14 @@ icp-view: ros-build
 d455-view: ros-build
 	$(XHOST)
 	$(ROS_RUN) bash -c 'ros2 launch team_green_ros view.launch.py > /dev/null 2>&1 & ros2 run team_green_ros d455_view --url $(URL) $(D455_ARGS)'
+
+# The whole knob task (team_solution.knob_workflow), with RViz showing the
+# step, the knob, the hinge and each motion. The face from ICP; WORKFLOW_ARGS="--aruco ...": from
+# the marker. Also "--confirm --scale 0.1", "--find-only", "--near-look"
+WORKFLOW_ARGS ?=
+knob-workflow: ros-build
+	$(XHOST)
+	$(ROS_RUN) bash -c 'ros2 launch team_green_ros view.launch.py rviz:=workflow.rviz > /dev/null 2>&1 & ros2 run team_green_ros knob_workflow --url $(URL) $(WORKFLOW_ARGS)'
 
 knob-moveit: ros-build
 	$(ROS_RUN) ros2 run team_green_ros knob_task --url $(URL) $(KNOB_ARGS)

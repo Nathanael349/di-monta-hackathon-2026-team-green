@@ -6,7 +6,7 @@ simulated cell (`http://localhost:8081`) and the robot (`http://localhost:8080`,
 In detail: `docs/mujoco.md` (cell, door task, knob task) and `docs/ros_docker.md` (MoveIt).
 History: `git log main..feat/simulation-mujoco`, `CHANGELOG.md` (Unreleased).
 
-Last updated: 2026-12-10, after the robot slot of 10.12. The knob task and the sim now follow
+Last updated: 2026-12-14 (the ArUco workflow); before that 2026-12-10, after the robot slot of 10.12. The knob task and the sim now follow
 that slot's measurements (`data(1).zip` → `data/session_20261210/`: `SESSION_SUMMARY.md`,
 `KNOB_GRASP.md`). The user merges to main through GitLab MRs.
 
@@ -41,6 +41,7 @@ Open the cabinet's door. There are two ways, both in the branch:
 | `mujoco_cell/knob_plan.py` | `make knob-plan`: clearance of every knob-task move against the cell and the arm |
 | `mujoco_cell/door_plan.py`, `door_demo.py`, `door_cell.py` | the same for the suction door task; `Clearance` checker |
 | `team_solution/knob.py` | the knob task: detection (`find_disc`, `find_bar`, `look`, `detect`, `annotate`), plan, `open_by_knob`, CLI |
+| `team_solution/knob_workflow.py` | `make knob-workflow`: face (ICP, or `--aruco`) → wrist 3 round → knob → straight to `open_by_knob(found=)`; RViz node `team_green_ros/knob_workflow.py`, `config/workflow.rviz`; `docs/aruco_marker.pdf` |
 | `team_solution/knob.yaml` | **the measured numbers**: bar width/length/thickness, disc height above the edge, disc diameter, the 2FG7's tips (160 mm) and reading offset (33.9 mm). Read by the task and the cell |
 | `team_solution/door.py`, `door_cell.json` | door task (suction); the CAD's poses for both tasks |
 | `team_solution/cabinet.py`, `locate.py`, `intake.py`, `sweep.py` | ICP localisation, `make locate` (`--planar`, `--intake`), `make collect` / `sweep` |
@@ -224,6 +225,12 @@ RViz (`plan.rviz`) shows three things:
   Now `Pressing` stops a chunk at 8 N pressing in and `ease_out` draws the knob back out; the
   arc is aimed 4 N outwards (`PULL`); the probe moves outward only; the touch is ~3 mm/s and
   stops at 8 N (a 12 N stop at 16 mm/s pushed the sim's knob 1.6–3.7 mm in: keyed).
+- **Workflow** (`make knob-workflow`, 14.12., sim only so far; docs/mujoco.md): the face from
+  ICP (default, untuned) or `--aruco` (a marker); then the grasp straight from the search. Sim at 11.12.'s cabinet: knob within 0.1 mm, turn within 0.3°,
+  door to 90° at the true cabinet's forces. Decisions: the camera (not the flange's axis) on
+  the marker's normal (the fingers hid it); the normal made horizontal (0.18° of tilt leaned the
+  hinge: 70 N at 48°); square at 30 cm (35 out of reach); the knob detector's size check fixed
+  for off-centre discs.
 - **How good ICP is** (`make icp-check`, `make icp-view`: RViz, 11.12.'s pose2/pose3 against
   the cabinet the knob was gripped at). Each fit is repeatable (rms 2–2.4 mm) but the knob comes
   out 53 mm off merged (depth +9, across the bar +51, up +9), 74 mm pose2 alone, 55 mm pose3.
@@ -290,6 +297,14 @@ RViz (`plan.rviz`) shows three things:
 - **ROS image** needs `python3-opencv` (`docker/ros2.Dockerfile`; `make ros-setup`).
 
 ## Open items / before the robot
+
+- **ICP for the workflow's face** (the default) needs tuning on real depth: 11.12. pose3 put the
+  knob 55 mm off (the 20 cm search covers it; the touch takes the depth). Use `--aruco` until then.
+- **ArUco workflow on the robot, untried.** `--aruco --find-only` at 10 % first; check that pose3 sees
+  the marker (the readout and `/workflow/camera`), that the knob is found (two looks agree), and
+  `knob_from_cad_mm` / `cabinet` in the log against 11.12.'s grip (`0.0571 0.0336 -1.594`).
+  Undistortion uses OpenCV's model for the D455's `inverse_brown_conrady`: check the marker's
+  centre against the depth where it is ≥ 0.4 m away.
 
 - **Camera or CAD?** In the slot, with the cabinet where the knob is gripped (or the day's
   placement in `--cabinet`), run `make d455-view URL=http://localhost:8080 D455_ARGS="--cabinet

@@ -499,6 +499,50 @@ check, a test). Watched at 30 N (`DRIFT_LIMIT`). `--drift FILE`: `Drift` takes t
 change since shut out of what the hinge fit and `Pressing` read. In the sim the estimate has no
 drift (the table reads 0).
 
+### The whole workflow from an ArUco marker
+
+`team_solution/knob_workflow.py`. The knob's side face comes from ICP by default (the depth
+at pose3, `--icp-poses pose3 pose2` to merge; on 11.12. ICP put the knob ~5 cm off, so it needs
+tuning on real data), or with `--aruco` from a marker on the face:
+
+1. Home, gripper open, to **pose3** (11.12.'s; `--poses FILE`, `--order pose3 pose2`): the
+   marker (`DICT_4X4_50` id 0, 50 mm; `--marker-*`) by OpenCV ArUco and `solvePnP`
+   (`IPPE_SQUARE`). The image is undistorted first (the D455's colour stream has
+   `inverse_brown_conrady`, OpenCV's model for deprojecting). Not seen: pose2.
+2. **Square to the face:** the flange's z into it, the camera on the marker's normal 30 cm out
+   (26, 22 if out of reach). With the flange's axis on the marker, the fingers hid it from the
+   camera, which sits 7.5 cm beside. Reached as the far look is: home, wrist 4 first. (ICP: on
+   the normal through where its fit has the knob.)
+3. **Wrist 3 round**, 45° at a time (8 stops at most). At each stop it looks for the marker
+   again (square on: the face's normal, made horizontal, from these only) and for the knob
+   (`knob.look`, the marker blacked out, within 20 cm of it). Two looks within 1 cm: the knob.
+4. The cabinet is **placed** from the face's normal and the knob (`placed`). Wrist 3 back, then
+   straight on: `open_by_knob(found=...)` goes from there to in front of the knob (no home, no
+   far or near look; `--near-look`: the 18 cm look first), touch, grip, turn, door with the
+   hinge fit. The direct move keeps 1.6 cm from the cell (the CAD cabinet, the slide from
+   below) and 7.8 cm from the knob (11.12.'s, 10.12.'s cabinet).
+
+Sim (11.12.'s cabinet, the marker 12 cm under the knob, `--aruco [BELOW]`): pose3 sees it 0.85 m
+away, 68° off square (normal 2.2° off); the square looks (6°) get it to 0.6–1.2°. The knob is
+found within 0.1 mm, and the cabinet's turn within 0.3° (−1.91° for −1.59°). The door then opens
+to 90° with the same force as with the true cabinet (largest change 11.6 N against 10.4), in
+4.8 min (5.3 with home and the two looks again). Left
+tilted (the marker's 0.18°), the hinge leaned, and the held door reached the 70 N stop at 48°:
+the normal is now horizontal. The moves keep 1.8 cm from the arm itself (the wrist-4-first
+route, as the far look) and 13 cm from the knob during the turn of wrist 3.
+
+```bash
+make mujoco-knob-cell MUJOCO_ARGS="--aruco --cabinet 0.0571 0.0336 -1.594"   # terminal 1
+make knob-workflow URL=http://localhost:8081 WORKFLOW_ARGS="--aruco"         # terminal 2: + RViz
+python -m team_solution.knob_workflow --url http://localhost:8081 --aruco --find-only  # no RViz
+```
+
+RViz (`config/workflow.rviz`): `/workflow/markers` has the step and the last log lines, ICP's
+depth, face and knob (grey, magenta) or the marker and its normal (blue), each look's knob (yellow; the task's own looks green), the knob
+agreed (green, its axis), the hinge where the CAD puts it from the knob (magenta), the knob's way
+as the door opens 0–90° (orange), the motion running (cyan, the TCP's path) and the earlier
+ones (grey). `/workflow/camera` has each look, annotated.
+
 ### Replaying a recorded run
 
 `python -m mujoco_cell.replay CAPTURE_DIR turn15b open3 open5 --cabinet DX DY YAW [UP]` drives

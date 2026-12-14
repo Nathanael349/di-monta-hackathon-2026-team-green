@@ -4,6 +4,18 @@ Newest first. One line per change that matters to a teammate or the jury.
 
 ## [Unreleased]
 
+- `make knob-workflow URL=...`: the whole knob task in one command (`team_solution.knob_workflow`),
+  shown in RViz (step, face, knob, hinge, each motion's path, the camera's looks). The knob's
+  side face from ICP at pose3 (default; needs tuning on real data), or with `--aruco` from a
+  marker on the knob's edge (from pose3, else pose2). Square to the face, wrist 3 turns 45° at a
+  time until two looks of the knob agree, the cabinet is placed from the face and the knob, and
+  it grasps straight from there (no home, far or near look again; `--near-look` adds the near
+  one), turns and opens. `--find-only` stops after finding the knob.
+  `docs/aruco_marker.pdf`: the marker to print (`--marker-pdf`). Sim: `--aruco` on the server.
+- `open_by_knob(found=...)`: start from a knob already seen, where the arm is.
+- The knob detector's size check holds off the image's middle: the expected radius now counts
+  the ray's angle to the optical axis and to the disc (it was 15–20 % small at 30° off-centre).
+  `look`/`detect`/`annotate` take `roi`.
 - `make d455-view URL=...`: the wrist D455 live in RViz (coloured depth in the base frame, the
   arm) as you move the arm, with the knob's side face where the cabinet is thought to be and
   how much of it the depth sees, and where the knob shows in the depth. Enter saves frames for

@@ -244,3 +244,20 @@ def test_the_knob_detector_on_the_real_knob(name):
     _, _, up = knob.door_plane(cell)
     assert got.along @ up > np.cos(np.radians(3))
     assert knob.annotate(frame, cell, then, got).shape == color.shape
+
+
+def test_the_workflow_places_the_cabinet_by_its_knobs_face():
+    """``knob_workflow.placed``: the CAD's knob moved onto the face's normal and the knob found;
+    a face square to the CAD's gives the CAD back."""
+    from team_solution import knob
+    from team_solution import knob_workflow as kw
+    from team_solution.door import DoorCell, cabinet_offset
+
+    cell = DoorCell.load()
+    real = cell.moved(cabinet_offset(cell, 0.04, -0.03, 2.0))
+    n, _, up = knob.door_plane(real)
+    t = kw.placed(cell, n, knob.nominal_disc(real), disc=True)
+    assert np.allclose(t, cabinet_offset(cell, 0.04, -0.03, 2.0), atol=1e-9)
+    n0, _, _ = knob.door_plane(cell)
+    assert np.allclose(kw.placed(cell, n0, cell.door_point(knob.AXIS_DOOR)), np.eye(4), atol=1e-9)
+    assert np.allclose(kw.upright([0.6, 0.8, 0.0]), [0, 0, 1])

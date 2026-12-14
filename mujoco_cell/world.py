@@ -101,6 +101,9 @@ THANDLE_AXIS = np.array([0.605, 1.245, 0.0375])
 THANDLE_ROT = np.array([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]])  # lock -> door
 THANDLE_PLATE = (0.050, 0.100, 0.003)  # PHOTO 10.12.: the lock's plate: width, height, thick
 THANDLE_DISC_T = 0.001  # the disc's thickness, proud of the bar
+# the ArUco marker on the edge (build's aruco; team_solution.knob_workflow's defaults): the black
+# square's side (m), and its centre this far under the knob's axis, below the lock's plate
+ARUCO = {"dict": "DICT_4X4_50", "id": 0, "side": 0.05, "below": 0.12}
 
 
 def knob_size(path=None) -> dict:
@@ -202,7 +205,8 @@ def cabinet_offset(dx: float = 0.0, dy: float = 0.0, yaw_deg: float = 0.0,
 
 def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers=(),
           cabinet: np.ndarray | None = None, lock: str = "rocker", gripper: str = "ecbpi",
-          knob_shift=(0.0, 0.0), knob_file=None, hinge_shift=(0.0, 0.0)):  # fmt: skip
+          knob_shift=(0.0, 0.0), knob_file=None, hinge_shift=(0.0, 0.0),
+          aruco: dict | None = None):  # fmt: skip
     """
     Compiled ``(model, data)`` with the arm at home and the door at ``door_deg``.
     ``markers``: world points to show as small red spheres (checks, debugging).
@@ -213,6 +217,8 @@ def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers
     "ecbpi" (suction) or "2fg7" (``TWOFG_*``). ``hinge_shift``: the hinge's axis moved (m, in
     the door's frame: towards the knob, out of the door's front) with the shut door where it
     was: the door swings about another line than the CAD's (REAL 11.12.: the fit moved it ~2 cm)
+    ``aruco``: an ArUco marker on the door's lock-side edge, below the knob (``ARUCO``'s keys):
+    what ``team_solution.knob_workflow`` finds the knob's side face by.
     """
     if lock not in ("rocker", "thandle") or gripper not in ("ecbpi", "2fg7"):
         raise ValueError(f"lock {lock!r}, gripper {gripper!r}")
@@ -275,6 +281,8 @@ def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers
         cad(knob, "knob", "", np.eye(3), np.zeros(3), STEEL, mesh=plate, mass=0.05)
     else:
         _thandle(door, np.asarray(knob_shift, float), knob_size(knob_file), hs)
+    if aruco is not None:
+        _aruco(spec, door, {**ARUCO, **aruco}, hs)
     spec.add_exclude(bodyname1="world", bodyname2="knob")
     eq = mujoco.mjtEq
     spec.add_equality(name="door_lock", type=eq.mjEQ_JOINT, name1="door",
@@ -372,6 +380,37 @@ def _thandle(door, shift: np.ndarray, size: dict, hs=np.zeros(3)) -> None:
     # REAL: the "disc" is the lock's silver key cylinder (14 mm seen from 30 cm), not white
     knob.add_geom(name="knob_disc", type=cyl, size=[size["disc_diameter"] / 2, t / 2, 0],
                   pos=[0, 0, back + pd + t / 2], rgba=[0.78, 0.78, 0.8, 1])  # fmt: skip
+
+
+def aruco_image(dictionary: str, marker_id: int, cells: int = 6, margin: int = 1, px: int = 40):
+    """The marker as printed (uint8 grey): ``cells`` black-bordered cells across, ``margin``
+    white cells round it, ``px`` pixels a cell."""
+    import cv2
+
+    d = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, dictionary))
+    draw = getattr(cv2.aruco, "generateImageMarker", None) or cv2.aruco.drawMarker
+    img = draw(d, marker_id, cells * px)
+    return cv2.copyMakeBorder(img, *[margin * px] * 4, cv2.BORDER_CONSTANT, value=255)
+
+
+def _aruco(spec, door, a: dict, hs) -> None:
+    """The marker (``aruco_image``) on the door's lock-side edge, ``a["below"]`` under the knob's
+    axis, flat on the edge: a thin box with the picture on its face (``build``'s ``aruco``)."""
+    import tempfile
+
+    import cv2
+
+    img = aruco_image(a["dict"], a["id"])
+    path = Path(tempfile.gettempdir()) / f"aruco_{a['dict']}_{a['id']}.png"
+    cv2.imwrite(str(path), cv2.cvtColor(img, cv2.COLOR_GRAY2RGB))
+    spec.add_texture(name="aruco", type=mujoco.mjtTexture.mjTEXTURE_2D, file=str(path))
+    mat = spec.add_material(name="aruco", rgba=[1, 1, 1, 1])
+    mat.textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = "aruco"
+    half = a["side"] * 8 / 6 / 2  # the white margin round the black square
+    t = 0.0005
+    door.add_geom(name="aruco", type=mujoco.mjtGeom.mjGEOM_BOX, size=[half, half, t / 2],
+                  pos=THANDLE_AXIS + THANDLE_ROT @ [0.0, -a["below"], t / 2] - hs,
+                  quat=quat(THANDLE_ROT), material="aruco", contype=0, conaffinity=0)  # fmt: skip
 
 
 def _twofg(tool0) -> None:
