@@ -7,7 +7,7 @@ URL  ?= http://localhost:8080
 .PHONY: install-sim mujoco-model mujoco mujoco-headless mujoco-door ros-mujoco door door-cell door-plan
 .PHONY: door-moveit locate install-viz sweep collect collect-moving capture
 .PHONY: mujoco-knob mujoco-knob-cell knob knob-drift knob-moveit knob-plan knob-sweep
-.PHONY: icp-check icp-view d455-view knob-workflow
+.PHONY: icp-check icp-view d455-view knob-workflow side-plane side-plane-view
 
 # make door: DOOR_ARGS="--confirm --scale 0.1" (ask before each stage, 10 % speed)
 DOOR_ARGS ?=
@@ -64,6 +64,8 @@ help:
 	@echo "make knob-drift     the knob task, then the force drift swept in free air (DRIFT_FILE)"
 	@echo "make icp-check      ICP on recorded captures against the actual pose; make icp-view: in RViz"
 	@echo "make d455-view URL=...  the wrist camera live in RViz as you move the arm; Enter saves frames"
+	@echo "make side-plane URL=...  to the 14.12. live poses, RGB-D, the knob's side face + a rough knob"
+	@echo "                    (SIDE_PLANE_ARGS=\"--replay <captures>\": no robot); make side-plane-view: in RViz"
 	@echo "make knob-workflow URL=...  face (ICP, or --aruco) -> knob -> grip, turn, open, shown in RViz"
 	@echo "make knob-moveit URL=...  the same, free moves planned by MoveIt (make ros-mujoco first)"
 	@echo "make knob-plan      how close each move of the knob task comes to the cell and itself"
@@ -251,6 +253,16 @@ icp-check:
 icp-view: ros-build
 	$(XHOST)
 	$(ROS_RUN) bash -c 'ros2 run team_green_ros fit_view $(ICP_VIEW) & $(ROS_LAUNCH) sim:=true'
+
+# the knob's side face as a plane + a rough knob, from the 14.12. live poses (moves: asks first)
+SIDE_PLANE_ARGS ?=
+PLANE_VIEW ?= $$(ls -td data/captures/*-plane 2>/dev/null | head -1)
+side-plane:
+	$(BIN)/python -m team_solution.side_plane --url $(URL) $(SIDE_PLANE_ARGS)
+
+side-plane-view: ros-build
+	$(XHOST)
+	$(ROS_RUN) bash -c 'ros2 launch team_green_ros view.launch.py rviz:=plane.rviz > /dev/null 2>&1 & ros2 run team_green_ros plane_view $(PLANE_VIEW)'
 
 # the wrist D455 live in RViz while you move the arm (reads only: rgbd, joints); Enter saves frames
 d455-view: ros-build

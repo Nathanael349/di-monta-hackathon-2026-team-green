@@ -4,6 +4,11 @@ Newest first. One line per change that matters to a teammate or the jury.
 
 ## [Unreleased]
 
+- `make side-plane` (`team_solution/side_plane.py`): the arm to the 14.12. live poses, RGB-D at each,
+  the knob's side face as a plane (2 mm rms) and a rough knob on it (+-1 cm), searched round
+  the ArUco marker or, without one (`--no-aruco`), round ICP's knob; blobs not the knob's size
+  are rejected; an ArUco check of the depth;
+  `--replay` without the robot. `make side-plane-view`: the result in RViz with the arm (`plane_view`).
 - On the robot the knob's key cylinder is found by Rahul's centre detector (`feat/center-detector`,
   the 11.12. model) instead of OpenCV's circle: `team_solution/knob_net.py` runs its ONNX export
   (`team_solution/models/knob_centre.onnx`, 45 MB) with OpenCV's DNN module, no PyTorch. On the

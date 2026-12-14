@@ -48,6 +48,7 @@ Open the cabinet's door. There are two ways, both in the branch:
 | `team_solution/cabinet.py`, `locate.py`, `intake.py`, `sweep.py` | ICP localisation, `make locate` (`--planar`, `--intake`), `make collect` / `sweep` |
 | `team_solution/scene.py`, `viz.py` | collision scene for MoveIt; Rerun 3D view (`--viz web`) |
 | `ros2_ws/src/team_green_ros/` | MoveIt in Docker: `moveit_planner.py` (scene, tool, extras, ceiling 1.58 m), `door_task.py`, `knob_task.py` (+ RViz topics), `config/plan.rviz` |
+| `team_solution/side_plane.py` | `make side-plane`: the knob's side face as a plane + a rough knob (search round the ArUco, else ICP's knob; size gate); RViz node `team_green_ros/plane_view.py`, `config/plane.rviz` (`make side-plane-view`) |
 | `tests/test_mujoco_cell.py`, `tests/test_solution.py` | the cell, both tasks end to end, the detector on synthetic images and on the robot's real frames (`tests/data/knob_real/`) |
 
 ## Running it
@@ -305,6 +306,11 @@ RViz (`plan.rviz`) shows three things:
 
 ## Open items / before the robot
 
+- **D455 depth reads ~6 % long at 0.7 m** (14.12. live captures, `side_plane`): a 76 mm ArUco
+  from colour alone sits 26-29 mm in front of the depth plane in all three views, and with
+  76 mm its centre agrees across views to 2 mm (the depth's knob drifts 13 mm). Plane
+  orientation from depth agrees with the ArUco to ~2 deg. `side_plane` does not correct the
+  scale (accepted for now): its knob is ~4 cm off along the face's normal and sideways.
 - **ICP for the workflow's face** (the default) needs tuning on real depth: 11.12. pose3 put the
   knob 55 mm off (the 20 cm search covers it; the touch takes the depth). Use `--aruco` until then.
 - **ArUco workflow on the robot, untried.** `--aruco --find-only` at 10 % first; check that pose3 sees
