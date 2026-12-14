@@ -293,3 +293,34 @@ def test_the_centre_detector_says_not_found_where_there_is_no_knob():
         assert knob.choose_detector(Sim()) == "opencv"
     finally:
         knob.DETECTOR = "opencv"
+
+
+def test_the_latch_is_felt_in_the_force_as_the_door_passes_it():
+    """``LatchFeel`` on a made-up opening: 5 N +- 2 N of noise and a slow drift, then the door on
+    the latch (+20 N over 99-102 deg), then free again: met, let go, done one degree on; the
+    chunks shortened from 80 deg. Noise alone (a single 15 N spike) is no latch."""
+    from team_solution.latch_workflow import LatchFeel
+
+    rng = np.random.default_rng(0)
+    feel = LatchFeel()
+    assert feel.limit(70.0, 75.0) == 75.0 and feel.limit(78.0, 83.0) == 80.0
+    assert feel.limit(85.0, 90.0) == 86.0
+    for deg in np.arange(0.0, 106.0, 0.2):
+        f = 5.0 + 0.03 * deg + rng.normal(0, 2.0) + (20.0 if 99.0 <= deg < 102.0 else 0.0)
+        f += 15.0 if abs(deg - 60.0) < 0.1 else 0.0  # one spike
+        feel.sample(float(deg), f)
+        if feel.done(float(deg)):
+            break
+    got = feel.report()
+    assert 98.9 <= got["met_deg"] <= 99.5 and 101.9 <= got["passed_deg"] <= 102.5
+    assert abs(deg - got["passed_deg"] - 1.0) < 0.3 and got["peak_n"] > 15
+
+
+def test_no_latch_is_felt_where_there_is_none():
+    from team_solution.latch_workflow import LatchFeel
+
+    rng = np.random.default_rng(1)
+    feel = LatchFeel()
+    for deg in np.arange(0.0, 110.0, 0.2):
+        feel.sample(float(deg), 5.0 + 0.05 * deg + rng.normal(0, 2.0))
+    assert feel.report()["met_deg"] is None and not feel.done(110.0)

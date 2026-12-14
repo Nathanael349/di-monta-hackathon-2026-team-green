@@ -895,3 +895,78 @@ def test_the_workflow_finds_the_knob_from_the_aruco_marker():
     assert abs(out["cabinet"]["turn_deg"] - real["turn_deg"]) < 0.6
     assert Seen.looks >= 2 and Seen.paths >= 6
     assert np.allclose(hw.joints(), knob.HOME, atol=1e-6)
+
+
+def test_the_latch_on_the_table_catches_the_door():
+    """The door pushed open past the latch (its lower edge slides over the block's angled face,
+    pushing it down), then let go: the block is up behind it, the magnet holds the door on the
+    block's back at ~100 deg, the bracket turned flat to it."""
+    model, data = w.build(door_deg=70.0, lock="thandle", gripper="2fg7", base_latch=True,
+                          cabinet=w.cabinet_offset(*w.BASE_LATCH_CABINET))  # fmt: skip
+    latch, lock = w.BaseLatch(model), w.Latch(model)
+    data.eq_active[model.equality("door_lock").id] = 0
+    q, dof = model.joint("door").qposadr[0], model.joint("door").dofadr[0]
+    dt = model.opt.timestep
+    for k in range(int(12.0 / dt)):
+        t = k * dt
+        if t < 8.0:  # 70 -> 103 deg, then let go
+            goal = np.radians(70.0 + 33.0 * t / 8.0)
+            data.qfrc_applied[dof] = 400 * (goal - data.qpos[q]) - 40 * data.qvel[dof]
+        else:
+            data.qfrc_applied[dof] = 0.0
+        mujoco.mj_step(model, data)
+        lock.step(data)
+        latch.step(data)
+    s = latch.state(data)
+    assert s["pushed_most_mm"] > 20 and s["pushed_mm"] < 1  # pushed down, up again
+    assert s["caught"] and s["magnet"] and abs(s["gap_mm"]) < 2
+    assert abs(np.degrees(data.qpos[q]) - w.BASE_LATCH_DOOR_DEG) < 0.5
+    assert abs(s["yaw_deg"]) < 1
+
+
+def test_the_latch_workflow_knows_where_the_sims_latch_is():
+    """``latch_workflow.LATCH_AT`` (its guess) is the sim's latch (``base_latch_frame``)."""
+    from team_solution import latch_workflow as lw
+
+    t = w.base_latch_frame()
+    at, n = w.BASE_LATCH_FACE
+    assert np.allclose(lw.LATCH_AT["marker"], t[:3, :3] @ at + t[:3, 3], atol=1e-3)
+    assert np.allclose(lw.LATCH_AT["normal"], t[:3, :3] @ n, atol=1e-3)
+    assert np.allclose(lw.LATCH_AT["inward"], t[:3, 2], atol=1e-3)
+    assert abs(lw.LATCH_BACK - (at[2] - w.BASE_LATCH_BACK)) < 1e-4
+
+
+def test_the_latch_workflow_squares_the_tcp_to_the_doors_inner_face():
+    """``latch_workflow --latch-only`` over HTTP, the door caught on the latch: the marker seen,
+    the door's inner face from it (its normal within 1 deg, the plane within 3 mm of the truth),
+    the TCP 10 cm off it, its z into it."""
+    from team_solution import knob
+    from team_solution import latch_workflow as lw
+
+    cab = w.cabinet_offset(*w.BASE_LATCH_CABINET)
+    model, data = w.build(door_deg=w.BASE_LATCH_DOOR_DEG, lock="thandle", gripper="2fg7",
+                          base_latch=True, cabinet=cab)  # fmt: skip
+    hw = MujocoHardware(model, data)
+    hw.rate = 6.0
+    stop = threading.Event()
+    loop = threading.Thread(target=hw.loop, kwargs={"until": stop}, daemon=True)
+    loop.start()
+    hw.running.wait(5)
+    server = serve(hw, port=0)
+    try:
+        client = HardwareClient(f"http://127.0.0.1:{server.server_address[1]}", timeout=60)
+        out = lw.run(client, knob.DoorCell.load(), latch_only=True)
+        with hw.lock:
+            door = data.body("door")
+            inward, at = -door.xmat.reshape(3, 3)[:, 2].copy(), door.xpos.copy()
+    finally:
+        server.shutdown()
+        stop.set()
+        loop.join(5)
+    face = out["inner_face"]
+    assert np.degrees(np.arccos(np.clip(np.dot(face["normal"], inward), -1, 1))) < 1.0
+    assert abs((np.asarray(face["point"]) - at) @ inward) < 3e-3
+    t = fk_matrix(out["joints"])
+    assert np.allclose(t[:3, 2], -np.asarray(face["normal"]), atol=1e-3)
+    tcp = t[:3, 3] + knob.TCP_Z * t[:3, 2]
+    assert abs((tcp - np.asarray(face["point"])) @ face["normal"] - lw.ALIGN_GAP) < 1e-3

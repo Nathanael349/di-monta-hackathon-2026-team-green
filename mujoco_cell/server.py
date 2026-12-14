@@ -77,6 +77,8 @@ class MujocoHardware(SimHardware):
         self._renders: queue.Queue = queue.Queue()
         self.running = threading.Event()  # set while `loop` runs
         self.latch = w.Latch(model)
+        # the latch on the table (--base-latch), if built
+        self.base_latch = w.BaseLatch(model) if w.has(model, "body", "latch_block") else None
         self.rate = 1.0  # simulated seconds per real second (tests run faster)
         self.vacuum = False
         self.depth_noise = depth_noise  # m at 1 m, growing with the distance squared (D455-like)
@@ -192,10 +194,10 @@ class MujocoHardware(SimHardware):
     def door(self) -> dict:
         """The simulated truth: door and knob angles (deg), latched, keyed (the knob pushed in
         too far: only a key opens it), how far the knob is pushed in (now, most), gripped by the
-        cup, held by the fingers."""
+        cup, held by the fingers; with the latch on the table, its state (``BaseLatch.state``)."""
         m, d = self.model, self.data
         with self.lock:
-            return {
+            out = {
                 "deg": round(float(np.degrees(d.qpos[self.latch.door])), 2),
                 "knob_deg": round(float(np.degrees(d.qpos[self.latch.knob])), 2),
                 "locked": self.latch.locked(d),
@@ -205,6 +207,9 @@ class MujocoHardware(SimHardware):
                 "gripped": bool(d.eq_active[m.equality("suction").id]),
                 "held": bool(self.twofg and d.eq_active[m.equality("grip").id]),
             }
+            if self.base_latch is not None:
+                out["base_latch"] = self.base_latch.state(d)
+            return out
 
     def gripper(self, *a, **k) -> dict:
         if not self.twofg:
@@ -376,6 +381,8 @@ class MujocoHardware(SimHardware):
                         d.qvel[self.arm_dof] = vel
                         mujoco.mj_step(m, d)
                         self.latch.step(d)
+                        if self.base_latch is not None:
+                            self.base_latch.step(d)
                         self._slip()
                     if not self.twofg:
                         w.suction(m, d, self.vacuum)
@@ -520,6 +527,9 @@ def add_cabinet_args(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("--aruco", nargs="?", type=float, const=w.ARUCO["below"], metavar="BELOW",
                     help="an ArUco marker (world.ARUCO) on the door's edge, BELOW m under the "
                          "knob (team_solution.knob_workflow)")  # fmt: skip
+    ap.add_argument("--base-latch", action="store_true",
+                    help="the latch on the robot's table that catches the door open "
+                         "(world.BASE_LATCH_*; team_solution.latch_workflow)")  # fmt: skip
 
 
 def knob_cell(knob) -> dict:
@@ -541,7 +551,8 @@ def main(argv: list[str] | None = None) -> None:
 
     model, data = w.build(door_deg=args.door, cabinet=w.cabinet_offset(*args.cabinet),
                           hinge_shift=args.hinge, **knob_cell(args.knob),
-                          aruco=None if args.aruco is None else {"below": args.aruco})  # fmt: skip
+                          aruco=None if args.aruco is None else {"below": args.aruco},
+                          base_latch=args.base_latch)  # fmt: skip
     hw = MujocoHardware(model, data, points=args.points, depth_noise=args.depth_noise)
     server = serve(hw, args.port)
     url = f"http://localhost:{args.port}"

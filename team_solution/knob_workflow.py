@@ -1,13 +1,13 @@
 """
 knob_workflow: the whole knob task in one command:
 
-1. **The knob's side face** (its plane: the knob's axis is its normal), from **pose3**
-   (11.12.'s):
-   - default, **ICP**: the cabinet's CAD fitted to the depth (``cabinet.fit_cabinet``; pose3,
-     ``--icp-poses pose3 pose2`` to add pose2). On 11.12. it put the knob ~5 cm off: the search
-     below covers that, the touch takes the depth;
-   - ``--aruco``: a marker (``ARUCO``, flat on the door's lock-side edge, near the knob), else
-     from pose2.
+1. **The knob's side face** (its plane: the knob's axis is its normal):
+   - default, **ICP**: the cabinet's CAD fitted to the depth from **live1, live2, live3** merged
+     (``ICP_POSES``: 14.12.'s capture poses, data/captures/20261214-101113-live, the camera
+     ~0.9 m off the face; ``--icp-poses``). The search below covers what ICP leaves, the touch
+     takes the depth;
+   - ``--aruco``: a marker (``ARUCO``, flat on the door's lock-side edge, near the knob) from
+     **pose3** (11.12.'s), else from pose2.
 2. **Square to the face**: the flange's z along its normal, the camera ``SEARCH_DIST`` out on the
    normal through where the knob should be (ICP) or the marker. Wrist 3 turns ``ROLL_STEP`` at a
    time; at each stop the camera looks for the knob (the silver disc on the black bar,
@@ -40,19 +40,28 @@ from team_solution import cabinet, knob
 from team_solution import door as dt
 from team_solution.cabinet import flange_cam, frame_flange
 from team_solution.door import CELL_FILE, HOME, DoorCell, DoorError, _check
-from team_solution.geometry import fk_matrix
+from team_solution.geometry import fk_matrix, ik, matrix_to_posture
 from team_solution.hw_client import HardwareClient, HardwareError
 
 log = logging.getLogger(__name__)
 
-# slot 11.12. (data/captures/20261211-124123/poses.json, the goals), rad: both see the knob's
-# side face from the robot's side, pose3 nearer
+# rad. slot 11.12. (data/captures/20261211-124123/poses.json, the goals): pose3, pose2 both see
+# the knob's side face from the robot's side, pose3 nearer: the marker's (--aruco).
+# 14.12. (data/captures/20261214-101113-live, freedrive, saved by d455_view): live1-3, the camera
+# ~0.9 m off the face, 0.74-0.98 m high: ICP's (as team_solution.side_plane's)
 POSES = {
     "pose3": [0.2066655158996582, -1.3652129483274003, 1.7465360800372522,
               -0.5940745633891602, -0.460090462361471, 0.16387391090393066],
     "pose2": [0.3735004599267865, -1.384744228532301, 1.211782099659663,
               -0.6445500927615059, -0.2993239667170275, 2.3886576142794396],
+    "live1": [0.4008849859237671, -1.1245289903930207, 1.0726006666766565,
+              -0.47576196611437993, -0.16290837923158819, 2.0023834705352783],
+    "live2": [0.40077686309814453, -1.1129235488227387, 0.9472058455096644,
+              -0.3619377178004761, -0.1629427115069788, 2.0023422241210938],
+    "live3": [0.4009871780872345, -1.112478957777359, 1.2802694479571741,
+              -0.6949368280223389, -0.16277867952455694, 2.0017993450164795],
 }  # fmt: skip
+ICP_POSES = ("live1", "live2", "live3")  # the depth from each, merged
 ARUCO = {"dict": "DICT_4X4_50", "id": 0, "side": 0.05}  # side: the black square, m
 MARKER_DEPTH = 0.0  # m: the marker's face this far out of the knob's edge (paper on the edge: 0)
 SEARCH_DIST = (0.30, 0.26, 0.22)  # m: the camera from the face, square to it: the first in
@@ -62,6 +71,7 @@ ROLL_STEP = np.radians(45.0)  # wrist 3 between looks
 ROLLS = 8  # looks at most: a whole turn
 SQUARE_VIEW = 30.0  # deg: a marker seen within this of square refines the face
 ICP_FRAMES = 3  # depth frames per pose for ICP
+SCREEN_IK = 300  # iterations: the quick IK that screens the square looks out of reach
 
 
 @dataclass
@@ -88,8 +98,17 @@ class Show:
 
     def marker(self, frame: dict, mk: Marker | None, where: str) -> None: ...
 
-    def icp(self, cell: DoorCell, cloud, rms: float, inliers: float) -> None:
-        """ICP's fit: the cabinet where it puts it (``cell``), the depth it used."""
+    def cloud(self, frames: list, name: str) -> None:
+        """RGB-D frames (``hw.rgbd()``'s): the whole depth, coloured (on the robot). ``name``:
+        ``icp`` (kept), ``look`` (the last look's, replaced by the next)."""
+
+    def icp(self, cell: DoorCell, cloud, rms: float, inliers: float, cad=None) -> None:
+        """ICP's fit: the cabinet where it puts it (``cell``; ``cad``: its CAD's points there),
+        the depth it used."""
+
+    def rough(self, cell: DoorCell, guess, r: float, how: str) -> None:
+        """The knob before it is seen: where the face (``how``: ICP or the marker) puts it, the
+        search ``r`` round it."""
 
     def look(self, frame: dict, cell: DoorCell, guess, got, why: str, label: str) -> None: ...
 
@@ -99,6 +118,13 @@ class Show:
     def knob(self, disc, n, along) -> None: ...
 
     def cabinet(self, cell: DoorCell) -> None: ...
+
+    def hinge_fit(self, cell: DoorCell, deg: float, end_deg: float) -> None:
+        """``open_by_knob``'s ``fitted``: the hinge where the force puts it, the door at ``deg``;
+        the knob's way on from there to ``end_deg``."""
+
+    def inner_face(self, p, n, tcp=None) -> None:
+        """``latch_workflow``: the door's inner face (a point, its normal), the TCP square to it."""
 
     def path(self, joints: list) -> None: ...
 
@@ -313,21 +339,32 @@ def square_views(face: Face, t_fc, seed=knob.FAR_SEED,
     as it is, ``wrist_first``)."""
     n = face.n
     a = np.cross(upright(n), n)
-    q0 = None
-    for dist in dists:  # the flange where the camera is on the normal, for each of its turns
+    tries = []  # (dist, the flange where the camera is on the normal), each of its turns
+    for dist in dists:
         for roll in np.radians(np.arange(0, 360, 15)):
             x = np.cos(roll) * a + np.sin(roll) * np.cross(n, a)
             t = knob.frame_of(x, -n, np.zeros(3))
             t[:3, 3] = face.edge + (face.depth + dist) * n - t[:3, :3] @ np.asarray(t_fc)[:3, 3]
+            tries.append((dist, t))
+    # a short IK first, each (the full one, ~6 s for each out of reach, took minutes), then the
+    # full one only where the short one found it; none found: the full one for each, as before
+    q0 = None
+    for dist, t in tries:
+        if ik(matrix_to_posture(t), seed, iterations=SCREEN_IK) is not None:
             try:
                 q0 = dt._solve(t, seed, "square to the marker")
                 break
             except DoorError:
                 continue
-        if q0 is not None:
-            break
-    else:
-        raise DoorError(f"square to the marker: out of reach {dists} m out, any wrist 3")
+    if q0 is None:
+        for dist, t in tries:
+            try:
+                q0 = dt._solve(t, seed, "square to the marker")
+                break
+            except DoorError:
+                continue
+        else:
+            raise DoorError(f"square to the marker: out of reach {dists} m out, any wrist 3")
     log.info("square to the marker, the camera %.2f m out", dist)
     sign = -1.0 if q0[5] + (ROLLS - 1) * ROLL_STEP > dt.LIMIT else 1.0
     return [[*q0[:5], q0[5] + sign * k * ROLL_STEP] for k in range(ROLLS)]
@@ -338,11 +375,14 @@ def search(hw, cell: DoorCell, face: Face, views, aruco: dict | None, speed: flo
     """Wrist 3 round, a look at each stop, until two looks agree (``knob.AGREE``). ``aruco``:
     the marker looked for too (and blacked out), else ``None`` (ICP's face)."""
     looks: list[knob.Look] = []
+    plane = cell.moved(placed(cell, face.n, face.edge))
+    show.rough(plane, knob.nominal_disc(plane), SEARCH_R, "the marker" if aruco else "ICP")
     for k, q in enumerate(views):
         deg = np.degrees(q[5] - views[0][5])
         confirm(f"wrist 3 to {deg:+.0f} deg: look for the knob")
         _to(hw, q, speed, "square to the face")
         frame = undistorted(hw.rgbd())
+        show.cloud([frame], "look")
         seen = frame
         if aruco is not None:
             mk = find_marker(frame, aruco)
@@ -380,10 +420,12 @@ def icp_face(hw, cell: DoorCell, poses: dict, names, speed: float, confirm,
         confirm(f"to {name}: depth for ICP")
         _to(hw, poses[name], speed, name)
         frames += [hw.rgbd() for _ in range(ICP_FRAMES)]
+    show.cloud(frames, "icp")
     cloud = cabinet.voxel_down(np.vstack([cabinet.depth_cloud(f) for f in frames]))
     t, rms, frac = cabinet.fit_cabinet(cloud, cad, cell)
     fitted = cell.moved(t)
-    show.icp(fitted, cloud, rms, frac)
+    door, _ = cad.door_in_base(cell)
+    show.icp(fitted, cloud, rms, frac, cad=np.vstack([cad.body, door]) @ t[:3, :3].T + t[:3, 3])
     log.info("ICP (%s, %d points): rms %.1f mm, inliers %.2f, the cabinet %s; its knob at %s mm",
              "+".join(names), len(cloud), 1000 * rms, frac,
              {k: round(v, 4) for k, v in dt.cabinet_shift(cell, t).items()},
@@ -392,14 +434,15 @@ def icp_face(hw, cell: DoorCell, poses: dict, names, speed: float, confirm,
 
 
 def run(hw, cell: DoorCell, *, poses: dict = POSES, order=("pose3", "pose2"),
-        aruco: dict | None = None, icp_poses=("pose3",), depth: float = MARKER_DEPTH,
+        aruco: dict | None = None, icp_poses=ICP_POSES, depth: float = MARKER_DEPTH,
         scale: float = 1.0, end_deg: float = knob.MAX_OPEN, confirm=None,
         show: Show | None = None, find_only: bool = False, near_look: bool = False,
-        drift=None) -> dict:  # fmt: skip
+        drift=None, back_deg: float | None = None, watch=None) -> dict:  # fmt: skip
     """The whole workflow (the module's doc) on ``hw``. ``aruco``: the face from that marker
     (from ``order``'s poses, the first that sees it), else (``None``) from ICP at
-    ``icp_poses``. ``confirm(step)``: before each step, may raise to stop. Returns what it
-    found and ``open_by_knob``'s result."""
+    ``icp_poses``. ``back_deg``, ``watch``: ``open_by_knob``'s (``latch_workflow``).
+    ``confirm(step)``: before each step, may raise to stop. Returns what it found and
+    ``open_by_knob``'s result."""
     if not 0 < scale <= 1:
         raise DoorError(f"speed scale {scale} must be in (0, 1]")
     show = show or Show()
@@ -417,7 +460,7 @@ def run(hw, cell: DoorCell, *, poses: dict = POSES, order=("pose3", "pose2"),
     _to(hw, HOME, fast, "home")
     _check(hw.gripper("open"), "gripper open")
 
-    # 1. the face: ICP's, or the marker's from pose3 (pose2)
+    # 1. the face: ICP's (live1-3), or the marker's from pose3 (pose2)
     if aruco is None:
         name, face, t_icp = icp_face(hw, cell, poses, list(icp_poses), fast, confirm, show)
         out["icp_cabinet"] = {k: round(v, 4) for k, v in dt.cabinet_shift(cell, t_icp).items()}
@@ -457,7 +500,9 @@ def run(hw, cell: DoorCell, *, poses: dict = POSES, order=("pose3", "pose2"),
     # 3. straight on to the knob: the cabinet where the face and the knob put it
     out["task"] = knob.open_by_knob(hw, cell, cabinet=t, scale=scale, end_deg=end_deg,
                                     confirm=confirm, seen=show.look_task, drift=drift,
-                                    found=found, relook=near_look)  # fmt: skip
+                                    found=found, relook=near_look,
+                                    back_deg=back_deg, watch=watch,
+                                    fitted=show.hinge_fit)  # fmt: skip
     return out
 
 
@@ -470,10 +515,10 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--scale", type=float, default=1.0, help="speed factor: 0.1, 0.5, then 1")
     ap.add_argument("--open-deg", type=float, default=knob.MAX_OPEN, help="pull the door this far")
     ap.add_argument("--find-only", action="store_true", help="find the knob, then home")
-    ap.add_argument("--poses", type=Path, help="poses.json (capture_poses'): pose3, pose2 from it")
+    ap.add_argument("--poses", type=Path, help="poses.json (capture_poses'): poses from it")
     ap.add_argument("--aruco", action="store_true",
                     help="the face from the ArUco marker (default: ICP)")  # fmt: skip
-    ap.add_argument("--icp-poses", nargs="+", default=["pose3"],
+    ap.add_argument("--icp-poses", nargs="+", default=list(ICP_POSES),
                     help="ICP from the depth at these, merged")  # fmt: skip
     ap.add_argument("--order", nargs="+", default=["pose3", "pose2"],
                     help="--aruco: look for the marker from these, in turn")  # fmt: skip
@@ -496,9 +541,14 @@ def parser() -> argparse.ArgumentParser:
     return ap
 
 
-def marker_pdf(path, aruco: dict = ARUCO, dpi: int = 300) -> Path:
+WHERE = ("white margin) and stick it flat on the door's lock-side edge, near the knob,",
+         "upright, not on the lock's plate.")  # fmt: skip
+
+
+def marker_pdf(path, aruco: dict = ARUCO, dpi: int = 300, where=WHERE) -> Path:
     """An A4 page (PDF) with the marker, its black square ``aruco["side"]`` across when printed
-    at 100 %, a white margin round it, and what it is: print it, measure the square."""
+    at 100 %, a white margin round it, and what it is: print it, measure the square. ``where``:
+    the last lines, where it goes."""
     import cv2
     from PIL import Image, ImageDraw, ImageFont
 
@@ -518,8 +568,7 @@ def marker_pdf(path, aruco: dict = ARUCO, dpi: int = 300) -> Path:
         f"ArUco {aruco['dict']}, id {aruco['id']}: the black square {aruco['side'] * 1000:g} mm",
         "Print at 100 % (no fit to page). Measure the black square; if it isn't",
         f"{aruco['side'] * 1000:g} mm, pass --marker-side <m>. Cut on the grey line (keep the",
-        "white margin) and stick it flat on the door's lock-side edge, near the knob,",
-        "upright, not on the lock's plate.",
+        *where,
     ]):  # fmt: skip
         pen.text((px(20), y + side + m + px(12) + i * px(6)), line, fill=0, font=font)
     path = Path(path)

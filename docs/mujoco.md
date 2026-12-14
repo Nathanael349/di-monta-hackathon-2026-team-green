@@ -509,9 +509,11 @@ the MuJoCo cell reports its door's truth, the robot doesn't.
 
 ### The whole workflow from an ArUco marker
 
-`team_solution/knob_workflow.py`. The knob's side face comes from ICP by default (the depth
-at pose3, `--icp-poses pose3 pose2` to merge; on 11.12. ICP put the knob ~5 cm off, so it needs
-tuning on real data), or with `--aruco` from a marker on the face:
+`team_solution/knob_workflow.py`. The knob's side face comes from ICP by default: the depth
+from **live1, live2, live3** merged (14.12.'s capture poses,
+`data/captures/20261214-101113-live`: the camera ~0.9 m off the face; `--icp-poses` to change).
+In the sim the cabinet came out within 0.5 mm and the knob within 0.3 mm. With `--aruco` the
+face comes from a marker on it, seen from pose3:
 
 1. Home, gripper open, to **pose3** (11.12.'s; `--poses FILE`, `--order pose3 pose2`): the
    marker (`DICT_4X4_50` id 0, 50 mm; `--marker-*`) by OpenCV ArUco and `solvePnP`
@@ -542,14 +544,103 @@ route, as the far look) and 13 cm from the knob during the turn of wrist 3.
 ```bash
 make mujoco-knob-cell MUJOCO_ARGS="--aruco --cabinet 0.0571 0.0336 -1.594"   # terminal 1
 make knob-workflow URL=http://localhost:8081 WORKFLOW_ARGS="--aruco"         # terminal 2: + RViz
+make knob-workflow URL=http://localhost:8081                  # the default: the face from ICP
 python -m team_solution.knob_workflow --url http://localhost:8081 --aruco --find-only  # no RViz
 ```
 
-RViz (`config/workflow.rviz`): `/workflow/markers` has the step and the last log lines, ICP's
-depth, face and knob (grey, magenta) or the marker and its normal (blue), each look's knob (yellow; the task's own looks green), the knob
-agreed (green, its axis), the hinge where the CAD puts it from the knob (magenta), the knob's way
-as the door opens 0–90° (orange), the motion running (cyan, the TCP's path) and the earlier
-ones (grey). `/workflow/camera` has each look, annotated.
+The face comes from ICP unless `--aruco` is given, on the robot and in the sim alike.
+
+RViz (`config/workflow.rviz`) shows the run in order:
+
+- **The point cloud** (`/workflow/cloud`, coloured): ICP's frames, plus the last look's. It is
+  meant for the robot; the sim's depth is only roughly like the D455's.
+- **ICP's fit** (as `make icp-view` shows it for captures): the depth it used (grey), the
+  cabinet's CAD where it puts it (pink points), its face and knob (magenta). With `--aruco`: the
+  marker and its normal (blue).
+- **The rough knob**, before the search (`rough`): a magenta blob where ICP (or the marker) puts
+  it, and the search's 20 cm circle.
+- **The knob found**: each look's (yellow; the task's own looks green), then the agreed one
+  (green, its axis and bar).
+- **The planned way**: the hinge where the CAD puts it from the knob (magenta) and the knob's way
+  as the door opens (orange). While the door opens, the hinge where the force puts it
+  (`hinge_fit`, green, mm from the CAD's) and the knob's way on about it (`plan`, green arc),
+  updated each chunk.
+- **The motions**: the one running (cyan, the TCP's path) and the earlier ones (grey). With the
+  latch, the door's inner face from the latch's marker (blue) and the TCP square to it.
+
+The TCP is a red sphere (`/workflow/tcp`, from the joints at 10 Hz): it runs along the cyan
+path. The labels are short, set at what they name (rough knob, knob, hinge (CAD), hinge
+(force), the inner face); the steps and the log go to the terminal. `/workflow/camera` has each
+look, annotated.
+
+### The latch on the table: the door caught open (sim only)
+
+`make latch-sim` (`mujoco_cell/latch_demo.py`, port 8082) runs the whole workflow in one window:
+the knob workflow above, the door pulled past the latch and back onto it, then the door's inner
+face from the latch's marker and the TCP square to it (`team_solution/latch_workflow.py`). The
+robot's knob workflow is unchanged: `latch_workflow` only passes it `end_deg` 103 and the new
+`back_deg`.
+
+The latch is our CAD, `di.monta_01-005` (`models/base_latch/`: the mount plate with the bolt, the
+bracket, the block), bolted on the side face of an aluminium profile from the robot's table,
+under the door's sweep (the profile is a box: its STL is 9 MB). The bolt and the block point up,
+the block's angled face on top, towards the door as it comes:
+
+- the door's lower edge slides over the angled face and pushes the block down into the bracket
+  (joint `latch_push`, sprung up, 30 mm at the GUESSed 30 mm overlap);
+- past it, the block springs up behind the door; its back (CAD z = 40.8 mm, the plate's side) lies
+  on the door's inner face, the magnet (`BaseLatch`, 40 N within 15 mm) pulls the door on;
+- the bracket turns on the bolt (`latch_yaw`) to lie flat to the door.
+
+It is placed so that it catches the door at 100° with 11.12.'s cabinet (`BASE_LATCH_CABINET`,
+the demo's default); `--cabinet` moves the cabinet, not the latch. Every number of its mounting
+and its springs is a GUESS (`world.BASE_LATCH_*`): measure them. `--base-latch` on the server
+builds it too; `state()["door"]["base_latch"]` is its truth.
+
+**The latch felt in the force.** While the door opens, `LatchFeel` (`open_by_knob`'s `watch`)
+reads every force look. That is the force holding the door back against the knob's way, since
+shut, corrected for drift, at the door's angle from the joints. From 80° the door opens 1° a
+chunk. When the force stands `FEEL_RISE` (10 N) over its trend (the median of the 8° before) in
+two looks in a row, the door is on the latch. When it falls back under half that, the block has
+let go and the door is past. The opening ends 1° later, at most at 110°. Without a latch it opens
+to 110° and warns. In the cell, the force is ~7 N to 99°, and the block going down at 80–90° adds
+only ~2 N. It rises 17–20 N at 100–102°, as the door's lower edge crosses the block's corner, and
+falls to 3 N past it: met at 100.0°, let go at 102.6–102.9°, stopped at 104°. `--no-feel` opens
+to 103° instead. `--out FILE` saves the result with the force against the angle (`latch_samples`).
+
+On the robot: the force is the UR20's estimate, noisy by about 4 N between looks. Its drift with
+the pose is slow, and the 8° trend takes it out. The latch shows at the knob at about 2/3 of what
+it takes to push the block down (the latch is 0.4 m from the hinge, the knob 0.6 m). So the
+latch's spring must take more than ~15 N to push for `FEEL_RISE` 10 N to see it. Measure it
+first, at `--scale 0.1` with `--out`, and set `FEEL_RISE` from the saved curve.
+
+After the open, `latch_workflow`:
+
+1. eases the door back towards 98° holding the knob: the force stops it on the latch (25 N);
+2. looks at the latch's marker (`LATCH_ARUCO`: DICT_4X4_50 id 1, 35 mm, on the angled face;
+   `docs/latch_aruco_marker.pdf`) from 0.8 m above it. The server keeps the TCP above z = 0.05 m,
+   and the latch is 0.45 m under the robot's base, so the marker is only ~28 px across. Its free
+   pose was off by up to 12°, so the latch's shape is used: the block stands upright and the face
+   leans 60°, which leaves only its turn about the vertical to fit to the corners
+   (`upright_marker`, 0.1 px rms). The depth inside the marker corrects its distance (the size
+   in the image put it 25 mm short). The door's normal is the horizontal part of the marker's;
+   the face is 36 mm behind the marker's centre;
+3. brings the TCP square to the face, 10 cm off it, 0.7 m above the marker: home, 30 cm further
+   out, then straight in. A joint move there swept the arm through the door and pushed it to
+   106°; so did a look turned towards the door.
+
+In the cell (the knob face from `--aruco`): the block pushed down 29.9 mm at 102° (29 N for that
+chunk), back stopped at 25 N, the door held at 99.75° with the bracket turned 0.25°; the inner
+face 0.26° and 0.3 mm from the truth. 3.5 min at `--rate 3`.
+
+```bash
+make latch-sim                                   # the window; the knob's face from ICP
+make latch-sim LATCH_ARGS="--aruco"              # ... from the knob's marker
+make latch-sim LATCH_ARGS="--headless --rate 3 --aruco"
+make latch-sim-rviz                              # the window + RViz (knob_workflow --latch)
+make latch-sim-rviz LATCH_SIM_ARGS="--rate 2" LATCH_ARGS="--aruco"
+python -m team_solution.latch_workflow --url http://localhost:8082 --latch-only   # steps 2-3
+```
 
 ### Replaying a recorded run
 

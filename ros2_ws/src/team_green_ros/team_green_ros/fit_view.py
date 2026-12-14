@@ -1,6 +1,6 @@
 """
 fit_view: how good ICP is, in RViz. Publishes ``team_solution.icp_check``'s file as markers on
-``/fit/markers`` (latched, frame ``base_link``):
+``/fit/markers`` (latched, frame ``base``):
 
 - ``cloud/<pose>``: the depth the camera measured at each pose (white, light blue, ...);
 - ``fit/<name>``: the cabinet's CAD where that fit puts it (pose alone: yellow / orange; all
@@ -27,7 +27,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import ColorRGBA
 from visualization_msgs.msg import Marker, MarkerArray
 
-FRAME = "base_link"
+FRAME = "base"  # the controller's Base (our poses); the URDF's base_link is turned 180 deg
 CLOUD = [(0.95, 0.95, 0.95, 0.8), (0.55, 0.8, 1.0, 0.8), (1.0, 0.8, 0.55, 0.8)]
 SINGLE = [(1.0, 0.9, 0.1, 0.5), (1.0, 0.55, 0.1, 0.5), (0.9, 0.4, 0.4, 0.5)]
 MERGED, ACTUAL = (0.1, 0.9, 0.2, 0.6), (0.95, 0.2, 0.9, 0.6)

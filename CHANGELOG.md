@@ -4,6 +4,43 @@ Newest first. One line per change that matters to a teammate or the jury.
 
 ## [Unreleased]
 
+- Fix: RViz drew the workflow's paths, knob, hinge and depth turned 180° about z from the arm.
+  `knob_workflow`, `d455_view` and `fit_view` published in `base_link`, but our poses are in the
+  controller's Base (the URDF's `base`). They now publish in `base`, and a path's end lies on the
+  model's TCP. The path lines are twice as thick. The TCP is a red sphere (`/workflow/tcp`).
+  The floating step and log text is gone (the steps go to the terminal); labels are short and
+  sit at what they name.
+- ICP for the knob's side face now uses the depth from 14.12.'s capture poses live1, live2 and
+  live3, merged (`knob_workflow.ICP_POSES`), on the robot and in the sim. `--aruco` still looks
+  from pose3 (then pose2). Sim, the CAD's cabinet: within 0.5 mm, the knob within 0.3 mm.
+- Fix: the knob workflow stood still for minutes after ICP (3.5 min in the CAD's cell) while
+  `square_views` tried the full IK (~6 s each) on every square look out of reach. A short IK
+  (300 iterations) now screens them first, and the full IK only runs on those that pass.
+- RViz shows the whole workflow (`make knob-workflow`, and in the sim `make latch-sim-rviz`):
+  - the coloured depth cloud (`/workflow/cloud`: ICP's frames and the last look);
+  - the cabinet's CAD where ICP fits it (as `make icp-view`);
+  - the rough knob before the search, with its 20 cm circle, then the knob found;
+  - while the door opens, the hinge where the force puts it and the knob's way on about it,
+    updated each chunk (`open_by_knob(fitted=...)`, off by default).
+
+  `knob_workflow --latch` runs `latch_workflow` and shows the door's inner face too;
+  `latch_demo --serve` runs the latch cell alone. The knob's face is still from ICP unless
+  `--aruco` is given.
+- `latch_workflow` feels the latch in the force: `LatchFeel` reads the force holding the door
+  back as it opens (1° chunks from 80°). A rise of 10 N over its trend means the door is on the
+  latch, the fall means it is past, and the opening ends 1° later (sim: met at 100.0°, let go at
+  102.6°). `open_by_knob(watch=...)` is optional and off by default. `--out` saves the force
+  curve, `--no-feel` opens to 103° instead.
+- `make latch-sim`: the whole workflow in MuJoCo with our latch on the robot's table
+  (`models/base_latch/`, di.monta_01-005, on the side face of a profile). The knob workflow
+  opens the door to 103°: its lower edge pushes the block down over its angled face, and the
+  block springs up behind it. The door is eased back onto the block (25 N), the magnet holds it
+  and the bracket turns flat to it. Then the latch's ArUco marker (id 1, 35 mm,
+  `docs/latch_aruco_marker.pdf`) gives the door's inner face, and the TCP goes square to it,
+  10 cm off. In the cell: caught at 99.75°, the face 0.26° and 0.3 mm from the truth
+  (`team_solution/latch_workflow.py`, `mujoco_cell/latch_demo.py`). The robot's knob workflow is
+  unchanged. `open_by_knob`/`knob_workflow.run` take an optional `back_deg` (default off), and
+  `marker_pdf` takes an optional placement note.
 - `make side-plane` (`team_solution/side_plane.py`): the arm to the 14.12. live poses, RGB-D at each,
   the knob's side face as a plane (2 mm rms) and a rough knob on it (+-1 cm), searched round
   the ArUco marker or, without one (`--no-aruco`), round ICP's knob; blobs not the knob's size

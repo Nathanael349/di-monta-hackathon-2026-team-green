@@ -20,6 +20,19 @@ Visualization Manager:
         History Policy: Keep Last
         Reliability Policy: Reliable
       Alpha: 0.8
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Depth (the whole cloud, coloured; on the robot)
+      Enabled: true
+      Topic:
+        Value: /workflow/cloud
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Color Transformer: RGB8
+      Style: Points
+      Size (Pixels): 2
+      Decay Time: 0
     - Class: rviz_default_plugins/MarkerArray
       Name: Workflow (step, marker, knob, hinge, paths)
       Enabled: true
@@ -27,6 +40,16 @@ Visualization Manager:
         Value: /workflow/markers
         Depth: 1
         Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Namespaces: {}
+    - Class: rviz_default_plugins/Marker
+      Name: TCP (red sphere)
+      Enabled: true
+      Topic:
+        Value: /workflow/tcp
+        Depth: 5
+        Durability Policy: Volatile
         History Policy: Keep Last
         Reliability Policy: Reliable
       Namespaces: {}

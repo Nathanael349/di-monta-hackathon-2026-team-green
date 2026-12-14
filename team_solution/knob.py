@@ -217,6 +217,7 @@ RETRIES = 3  # force stops in a row while opening the door, each refitting the h
 POLL = 0.05  # s between looks at the robot during a watched move
 START_WAIT = 30.0  # s: a watched path not begun by then is an error (the server checks it first)
 MAX_OPEN = 90.0  # deg: the door is pulled this far before the fingers let go
+BACK_FORCE = 25.0  # N: open_by_knob's back_deg: the door back stops at this force change
 LEAVE = 0.12  # m straight out of the knob after letting go
 # The force estimate's drift with the arm's pose (REAL 11.12., payload_kg 0: z -40 N over the
 # swing; the radial force read 33-45 N at 30-45 deg, more than the knob's friction allows).
@@ -1050,19 +1051,24 @@ class Pressing:
     knob pressed into the door, ``KNOB_SLIDE``) since the door was shut, at the door's angle from
     the arm's joints; a stop over ``PUSH_STOP`` in two looks in a row (one: noise, REAL +-4 N).
     ``base``: the force at the chunk's start - the shut one (``_watched`` gives the change from
-    the chunk's start).
+    the chunk's start). ``watch``: ``open_by_knob``'s, given each look's angle and the force
+    holding the door back (N, since shut, against the knob's way as the door opens).
     """
 
-    def __init__(self, cell: DoorCell, t_shut, fit: HingeFit, base) -> None:
+    def __init__(self, cell: DoorCell, t_shut, fit: HingeFit, base, watch=None) -> None:
         self.cell, self.t_shut, self.axis, self.fit = cell, np.asarray(t_shut, float), fit.axis, fit
         self.u0 = fit.radial(0.0)[0]
         self.base = np.asarray(base, float)[:3]
         self.peak, self.over = -np.inf, 0
+        self.watch = watch
 
     def __call__(self, state: dict, df) -> tuple[float, str] | None:
         a = door_deg(self.cell, self.t_shut, fk_matrix(state["joints"]))
         u = rotvec_to_matrix(self.axis * np.radians(a)) @ self.u0
-        f_r = float(self.fit.corrected(a, np.asarray(df[:3], float) + self.base)[:3] @ u)
+        f = self.fit.corrected(a, np.asarray(df[:3], float) + self.base)[:3]
+        f_r = float(f @ u)
+        if self.watch is not None:
+            self.watch.sample(a, -float(f @ np.cross(self.axis, u)))
         self.peak = max(self.peak, f_r)
         self.over = self.over + 1 if f_r > PUSH_STOP else 0
         return (f_r, "N pressing the knob in") if self.over >= 2 else None
@@ -1434,7 +1440,8 @@ def open_by_knob(hw, cell: DoorCell, *, cabinet=None, planner: Planner | None = 
                  confirm=None, scale: float = 1.0, end_deg: float = MAX_OPEN,
                  viz=None, seen=None, adapt: bool = True, drift: Drift | None = None,
                  measure: bool = False, found: Look | None = None,
-                 relook: bool = False) -> dict:  # fmt: skip
+                 relook: bool = False, back_deg: float | None = None,
+                 watch=None, fitted=None) -> dict:  # fmt: skip
     """
     Run it on ``hw`` (``HardwareClient``, or anything with its methods). ``cell``: the CAD's
     poses; ``cabinet`` (4x4): where the cabinet really is, if known (the door's plane comes from
@@ -1447,7 +1454,15 @@ def open_by_knob(hw, cell: DoorCell, *, cabinet=None, planner: Planner | None = 
     (``Drift``), taken out of what the correction reads. ``measure``: after letting go, sweep the
     arc in free air and measure it (``measure_drift``: ``out["drift"]``). ``found``: the knob
     already seen (``knob_workflow``'s square looks), the arm still there: no home, no far or near
-    look, straight in front of it (``relook``: the near look first, from there). Returns what it
+    look, straight in front of it (``relook``: the near look first, from there). ``back_deg``:
+    once open to ``end_deg``, the door back to this angle before letting go, holding the knob,
+    stopped by a force rise (``BACK_FORCE``: it rests on something, e.g. the latch on the table;
+    ``latch_workflow``). ``watch``: while the door opens, given every force look
+    (``sample(deg, newtons)``: the force holding the door back), it may shorten the chunks
+    (``limit(deg, next_deg)``) and end the opening before ``end_deg`` (``done(deg)``);
+    ``report()`` goes to ``out["watch"]`` (``latch_workflow.LatchFeel``). ``fitted(cell, deg,
+    end_deg)``: after each chunk of the opening, the cell with the hinge where the force puts it
+    and the door's angle (to show it: ``knob_workflow.Show.hinge_fit``). Returns what it
     saw and did: the two looks, the grip width, the door's angle, the force, the hinge's
     correction.
     """
@@ -1472,7 +1487,8 @@ def open_by_knob(hw, cell: DoorCell, *, cabinet=None, planner: Planner | None = 
         near = _looks(hw, cell, out, planner, fast, confirm, viz, seen)
     out["bar_deg_off_up"] = round(float(np.degrees(np.arccos(near.along @ up))), 1)
     return _grip_and_open(hw, cell, near, out, planner=planner, confirm=confirm, scale=scale,
-                          end_deg=end_deg, adapt=adapt, drift=drift, measure=measure)  # fmt: skip
+                          end_deg=end_deg, adapt=adapt, drift=drift, measure=measure,
+                          back_deg=back_deg, watch=watch, fitted=fitted)  # fmt: skip
 
 
 def _found(hw, cell, found: Look, relook: bool, planner, fast: float, confirm, viz,
@@ -1532,8 +1548,19 @@ def _looks(hw, cell, out: dict, planner, fast: float, confirm, viz, seen) -> Loo
     return near
 
 
+def _shown(fitted, *args) -> None:
+    """``fitted(*args)`` (a viewer) if given: its errors logged, never stopping the arm."""
+    if fitted is None:
+        return
+    try:
+        fitted(*args)
+    except Exception as err:  # noqa: BLE001 (showing must not stop the door, held)
+        log.warning("showing the hinge fit: %s", err)
+
+
 def _grip_and_open(hw, cell: DoorCell, near: Look, out: dict, *, planner, confirm, scale: float,
-                   end_deg: float, adapt: bool, drift, measure: bool) -> dict:  # fmt: skip
+                   end_deg: float, adapt: bool, drift, measure: bool,
+                   back_deg: float | None = None, watch=None, fitted=None) -> dict:  # fmt: skip
     """``open_by_knob`` from the knob seen (``near``): grip, turn, open, let go, home."""
     fast, slow = SPEED * scale, SLOW * scale
     n, _, up = door_plane(cell)
@@ -1586,15 +1613,18 @@ def _grip_and_open(hw, cell: DoorCell, near: Look, out: dict, *, planner, confir
     f_shut = _force_now(hw)  # the force holding the shut door: changes are measured from it
     fit = HingeFit(cell, t_shut[:3, 3] + TCP_Z * t_shut[:3, 2])
     fit.drift = drift
+    _shown(fitted, fit.cell(), 0.0, end_deg)
     out["force_peaks"], out["pressed_n"], out["eased_mm"] = [], [], []
     stops = 0
     while a < end_deg - SWING_STEP / 2:
         nxt = min(a + (CHUNK_DEG if a > 0 or not adapt else FIRST_DEG), end_deg)
+        if watch is not None:
+            nxt = watch.limit(a, nxt)
         pull = fit.pull() if adapt else 0.0
         out_of = (lambda deg: pull * fit.radial(deg)[1]) if pull else None
         path, _ = arc(fit.cell() if adapt else cell, t_shut, a, nxt, hw.joints(), out_of)
         f0 = _force_now(hw) if f_shut is not None else None
-        check = Pressing(cell, t_shut, fit, f0 - f_shut) if f0 is not None else None
+        check = Pressing(cell, t_shut, fit, f0 - f_shut, watch) if f0 is not None else None
         eased = 0.0
         try:
             peak = _watched(hw, path, slow, "opening the door", FORCE_LIMIT, f0, check)
@@ -1627,6 +1657,7 @@ def _grip_and_open(hw, cell: DoorCell, near: Look, out: dict, *, planner, confir
                 f_r = float((f - f_shut)[:3] @ fit.radial(a)[1])
                 fit.seen.append((round(a, 1), round(f_r, 1)))
             radial = f", radial {f_r:+.0f} N, hinge moved {np.round(1000 * fit.offset(), 1)} mm"
+        _shown(fitted, fit.cell(), a, end_deg)
         g = hw.gripper_state()
         truth = dt._truth(hw)
         log.info("door %.1f deg (from the gripper), force change up to %.0f N%s, grip %s %.1f mm%s",
@@ -1648,7 +1679,21 @@ def _grip_and_open(hw, cell: DoorCell, near: Look, out: dict, *, planner, confir
                             g["width_mm"], held, REGRIP_FORCE)  # fmt: skip
                 g = _check(hw.gripper("close", force_n=REGRIP_FORCE), "grip again")
                 held, regripped = g.get("width_mm") or held, True
+        if watch is not None and watch.done(a):
+            break
     out["open_deg"] = round(a, 1)
+    if watch is not None:
+        out["watch"] = watch.report()
+    if back_deg is not None and back_deg < a:
+        confirm(f"the door back to {back_deg:g} deg, holding the knob, till it rests on something")
+        path, _ = arc(fit.cell() if adapt else cell, t_shut, a, back_deg, hw.joints())
+        try:
+            _watched(hw, path, slow, "the door back", BACK_FORCE, _force_now(hw))
+        except ForceStopError as err:
+            log.info("the door rests on something: %s", err)
+        a = door_deg(cell, t_shut, _flange(hw))
+        out["back_deg"] = round(a, 1)
+        log.info("the door back at %.1f deg", a)
     out["radial_n"], out["hinge_mm"] = fit.seen, np.round(1000 * fit.offset(), 1).tolist()
     _check(hw.gripper("open"), "let go")
     confirm("straight out of the knob")

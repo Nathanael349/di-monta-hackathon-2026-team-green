@@ -105,6 +105,37 @@ THANDLE_DISC_T = 0.001  # the disc's thickness, proud of the bar
 # square's side (m), and its centre this far under the knob's axis, below the lock's plate
 ARUCO = {"dict": "DICT_4X4_50", "id": 0, "side": 0.05, "below": 0.12}
 
+# --- the latch on the robot's table (build's base_latch): our CAD, di.monta_01-005 (mm; its
+# frame: the mount plate's face centre, z out of it, y along the bolt towards the block, x = y
+# cross z). The plate is bolted to the side face of an aluminium profile from the table, under
+# the door's sweep: the bolt and the block point up, the block's angled face on top, facing the
+# door as it comes. The door's lower edge slides over the angled face and pushes the block down
+# into the bracket (sprung up again: "latch_push"); past, the block springs up behind the door
+# and its back face (CAD z = 40.8 mm, the plate's side) lies on the door's inner face, its magnet
+# holding it; the bracket turns on the bolt ("latch_yaw") to lie flat to the door. An ArUco marker
+# on the angled face: team_solution.latch_workflow finds the door's inner face by it
+BASE_LATCH_DIR = ROOT / "models/base_latch"  # latch_plate (+ bolt), latch_bracket, latch_block
+BASE_LATCH_DOOR_DEG = 100.0  # GUESS: the door is caught this far open (the arm reaches 115)
+# the cabinet the latch is fitted to (cabinet_offset's DX DY YAW): 11.12.'s, where the knob
+# workflow runs in the sim (mujoco_cell.latch_demo's default); moved, the latch stays on the table
+BASE_LATCH_CABINET = (0.0571, 0.0336, -1.594)
+BASE_LATCH_ALONG = 0.40  # GUESS: m, the block's middle from the hinge along the door
+BASE_LATCH_OVERLAP = 0.030  # GUESS: m, the block's top above the door's lower edge
+BASE_LATCH_GAP = 0.001  # m: the block's back off the caught door's inner face
+BASE_LATCH_BOLT = (0.0, 0.0175)  # CAD: the bolt's axis, x and z (latch frame, m)
+BASE_LATCH_BACK = 0.0408  # CAD: the block's back face (on the door), z
+BASE_LATCH_TOP = 0.1275  # CAD: the block's top, y
+BASE_LATCH_PROFILE = 0.080  # CAD: the aluminium profile's section (square), behind the plate
+BASE_LATCH_PUSH_SPRING = 200.0  # GUESS: N/m, the block back up (6 N pushed 30 mm)
+BASE_LATCH_PUSH_RANGE = (0.0, 0.045)  # GUESS: m, how far the block goes down into the bracket
+BASE_LATCH_YAW_SPRING = 0.3  # GUESS: N m/rad, the bracket back to where it was mounted
+BASE_LATCH_YAW_RANGE = np.radians([-30.0, 30.0])  # GUESS
+BASE_LATCH_MAGNET = 40.0  # GUESS: N, the magnet's pull on the door within its reach
+BASE_LATCH_MAGNET_REACH = 0.015  # GUESS: m
+# CAD: the angled face's flat (55 x 52 mm, its normal 30 deg off the bolt): its centre, normal
+BASE_LATCH_FACE = (np.array([0.0, 0.1129, 0.0768]), np.array([0.0, 0.866, 0.5]))
+BASE_LATCH_ARUCO = {"dict": "DICT_4X4_50", "id": 1, "side": 0.035}  # fits the flat with margin
+
 
 def knob_size(path=None) -> dict:
     """``knob.yaml`` in m: ``width``, ``length``, ``thickness`` (the bar), ``disc_height`` (the
@@ -206,7 +237,7 @@ def cabinet_offset(dx: float = 0.0, dy: float = 0.0, yaw_deg: float = 0.0,
 def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers=(),
           cabinet: np.ndarray | None = None, lock: str = "rocker", gripper: str = "ecbpi",
           knob_shift=(0.0, 0.0), knob_file=None, hinge_shift=(0.0, 0.0),
-          aruco: dict | None = None):  # fmt: skip
+          aruco: dict | None = None, base_latch: bool = False):  # fmt: skip
     """
     Compiled ``(model, data)`` with the arm at home and the door at ``door_deg``.
     ``markers``: world points to show as small red spheres (checks, debugging).
@@ -218,7 +249,8 @@ def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers
     the door's frame: towards the knob, out of the door's front) with the shut door where it
     was: the door swings about another line than the CAD's (REAL 11.12.: the fit moved it ~2 cm)
     ``aruco``: an ArUco marker on the door's lock-side edge, below the knob (``ARUCO``'s keys):
-    what ``team_solution.knob_workflow`` finds the knob's side face by.
+    what ``team_solution.knob_workflow`` finds the knob's side face by. ``base_latch``: the
+    latch on the robot's table that catches the door at ``BASE_LATCH_DOOR_DEG`` (``BaseLatch``).
     """
     if lock not in ("rocker", "thandle") or gripper not in ("ecbpi", "2fg7"):
         raise ValueError(f"lock {lock!r}, gripper {gripper!r}")
@@ -284,6 +316,8 @@ def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers
     if aruco is not None:
         _aruco(spec, door, {**ARUCO, **aruco}, hs)
     spec.add_exclude(bodyname1="world", bodyname2="knob")
+    if base_latch:
+        _base_latch(spec, world)
     eq = mujoco.mjtEq
     spec.add_equality(name="door_lock", type=eq.mjEQ_JOINT, name1="door",
                       objtype=mujoco.mjtObj.mjOBJ_JOINT, active=door_deg == 0)  # fmt: skip
@@ -393,9 +427,8 @@ def aruco_image(dictionary: str, marker_id: int, cells: int = 6, margin: int = 1
     return cv2.copyMakeBorder(img, *[margin * px] * 4, cv2.BORDER_CONSTANT, value=255)
 
 
-def _aruco(spec, door, a: dict, hs) -> None:
-    """The marker (``aruco_image``) on the door's lock-side edge, ``a["below"]`` under the knob's
-    axis, flat on the edge: a thin box with the picture on its face (``build``'s ``aruco``)."""
+def _marker_material(spec, name: str, a: dict) -> str:
+    """A material named ``name`` with the marker ``a`` (``aruco_image``) as its picture."""
     import tempfile
 
     import cv2
@@ -403,14 +436,164 @@ def _aruco(spec, door, a: dict, hs) -> None:
     img = aruco_image(a["dict"], a["id"])
     path = Path(tempfile.gettempdir()) / f"aruco_{a['dict']}_{a['id']}.png"
     cv2.imwrite(str(path), cv2.cvtColor(img, cv2.COLOR_GRAY2RGB))
-    spec.add_texture(name="aruco", type=mujoco.mjtTexture.mjTEXTURE_2D, file=str(path))
-    mat = spec.add_material(name="aruco", rgba=[1, 1, 1, 1])
-    mat.textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = "aruco"
+    spec.add_texture(name=name, type=mujoco.mjtTexture.mjTEXTURE_2D, file=str(path))
+    mat = spec.add_material(name=name, rgba=[1, 1, 1, 1])
+    mat.textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = name
+    return name
+
+
+def _aruco(spec, door, a: dict, hs) -> None:
+    """The marker (``aruco_image``) on the door's lock-side edge, ``a["below"]`` under the knob's
+    axis, flat on the edge: a thin box with the picture on its face (``build``'s ``aruco``)."""
+    _marker_material(spec, "aruco", a)
     half = a["side"] * 8 / 6 / 2  # the white margin round the black square
     t = 0.0005
     door.add_geom(name="aruco", type=mujoco.mjtGeom.mjGEOM_BOX, size=[half, half, t / 2],
                   pos=THANDLE_AXIS + THANDLE_ROT @ [0.0, -a["below"], t / 2] - hs,
                   quat=quat(THANDLE_ROT), material="aruco", contype=0, conaffinity=0)  # fmt: skip
+
+
+def _turn(axis, deg: float) -> np.ndarray:
+    r = np.zeros(9)
+    q = np.zeros(4)
+    mujoco.mju_axisAngle2Quat(q, np.asarray(axis, float), np.radians(deg))
+    mujoco.mju_quat2Mat(r, q)
+    return r.reshape(3, 3)
+
+
+def door_frame(deg: float, cabinet: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """The door ``deg`` open: (rotation, hinge point), world, the cabinet moved by ``cabinet``
+    (``cabinet_offset``; ``None``: where the CAD has it). Its x runs from the hinge to the knob,
+    y up, z out of its front; its inner face is the plane z = 0, its lower edge y = 0.235."""
+    r_m, p_m = asm_to_world(R_ASM_MACHINE, MACHINE_IN_ASM)
+    if cabinet is not None:
+        r_m, p_m = cabinet[:3, :3] @ r_m, cabinet[:3, :3] @ p_m + cabinet[:3, 3]
+    return r_m @ _turn([0, -1, 0], deg), p_m + r_m @ HINGE / 1000
+
+
+def base_latch_frame() -> np.ndarray:
+    """Where the latch is mounted: 4x4 world <- latch frame (the CAD's, see ``BASE_LATCH_DIR``:
+    y up, z out of the door's inner face where it catches it). Placed by the door (the cabinet
+    at ``BASE_LATCH_CABINET``) caught at ``BASE_LATCH_DOOR_DEG``: the block's back on its inner
+    face ``BASE_LATCH_ALONG`` from the hinge, its top ``BASE_LATCH_OVERLAP`` above the door's
+    lower edge."""
+    r, hinge = door_frame(BASE_LATCH_DOOR_DEG, cabinet_offset(*BASE_LATCH_CABINET))
+    along, inward = r[:, 0].copy(), -r[:, 2]  # inward: out of the inner face, to the latch
+    along[2] = inward[2] = 0.0
+    z, y = inward / np.linalg.norm(inward), np.array([0.0, 0.0, 1.0])
+    t = np.eye(4)
+    t[:3, :3] = np.column_stack([np.cross(y, z), y, z])
+    face = hinge + BASE_LATCH_ALONG * along / np.linalg.norm(along)
+    t[:3, 3] = face + (BASE_LATCH_GAP - BASE_LATCH_BACK) * z
+    bottom = (hinge + r @ [0.0, 0.235, 0.0])[2]
+    t[2, 3] = bottom + BASE_LATCH_OVERLAP - BASE_LATCH_TOP
+    return t
+
+
+def _base_latch(spec, world) -> None:
+    """The latch (``base_latch_frame``) and the profile that holds it from the table: the plate
+    fixed; the body "latch" (the bracket) turns on the bolt (joint "latch_yaw"); in it the body
+    "latch_block" goes down ("latch_push"), with the marker ``BASE_LATCH_ARUCO`` on its angled
+    face (geom "latch_aruco") and the magnet on its back (site "latch_magnet")."""
+    t = base_latch_frame()
+    r = t[:3, :3]
+    mesh = mujoco.mjtGeom.mjGEOM_MESH
+    for name in ("latch_plate", "latch_bracket", "latch_block"):
+        spec.add_mesh(name=name, file=str(BASE_LATCH_DIR / f"{name}.stl"), scale=[0.001] * 3)
+    world.add_geom(name="latch_plate", type=mesh, meshname="latch_plate", pos=t[:3, 3],
+                   quat=quat(r), rgba=GREY)  # fmt: skip
+    # the profile behind the plate, along the door (the latch's x), to the table's edge
+    p = BASE_LATCH_PROFILE
+    behind = t[:3, 3] + r @ [0.0, 0.0, -0.010 - p / 2]
+    d = r[:, 0] if r[1, 0] > 0 else -r[:, 0]  # towards the robot's table
+    edge = -(TABLE_D / 2 - BASE_TO_EDGE) / 1000
+    length = max((edge - behind[1]) / d[1], 0.0) + 0.05
+    world.add_geom(name="latch_profile", type=mujoco.mjtGeom.mjGEOM_BOX,
+                   size=[length / 2 + 0.05, p / 2, p / 2],
+                   pos=behind + (length / 2 - 0.05) * d, quat=quat(r), rgba=STEEL)  # fmt: skip
+    bx, bz = BASE_LATCH_BOLT
+    bolt = np.array([bx, 0.0, bz])
+    bracket = world.add_body(name="latch", pos=t[:3, 3] + r @ bolt, quat=quat(r))
+    bracket.add_joint(name="latch_yaw", type=mujoco.mjtJoint.mjJNT_HINGE, axis=[0, 1, 0],
+                      range=BASE_LATCH_YAW_RANGE, limited=True, stiffness=BASE_LATCH_YAW_SPRING,
+                      damping=0.05, armature=1e-3)  # fmt: skip
+    bracket.add_geom(name="latch_bracket", type=mesh, meshname="latch_bracket", pos=-bolt,
+                     rgba=[0.2, 0.4, 0.75, 1], mass=0.15)  # fmt: skip
+    block = bracket.add_body(name="latch_block")
+    block.add_joint(name="latch_push", type=mujoco.mjtJoint.mjJNT_SLIDE, axis=[0, -1, 0],
+                    range=BASE_LATCH_PUSH_RANGE, limited=True, stiffness=BASE_LATCH_PUSH_SPRING,
+                    springref=-0.01, damping=1.0, armature=0.01)  # fmt: skip
+    block.add_geom(name="latch_block", type=mesh, meshname="latch_block", pos=-bolt,
+                   rgba=[0.85, 0.5, 0.2, 1], mass=0.1)  # fmt: skip
+    a = BASE_LATCH_ARUCO
+    half, th = a["side"] * 8 / 6 / 2, 0.0005
+    at, n = BASE_LATCH_FACE
+    slope = np.cross(n, [-1.0, 0, 0])  # up the face
+    rm = np.column_stack([np.cross(slope, n), slope, n])
+    block.add_geom(name="latch_aruco", type=mujoco.mjtGeom.mjGEOM_BOX, size=[half, half, th / 2],
+                   pos=at + th / 2 * n - bolt, quat=quat(rm),
+                   material=_marker_material(spec, "latch_aruco", a), contype=0,
+                   conaffinity=0)  # fmt: skip
+    block.add_site(name="latch_magnet",
+                   pos=np.array([0.0, BASE_LATCH_TOP - BASE_LATCH_OVERLAP / 2, BASE_LATCH_BACK])
+                   - bolt, size=[0.004, 0, 0], rgba=[0.8, 0.1, 0.1, 1])  # fmt: skip
+    for body in ("latch", "latch_block"):  # the plate's and the profile's hulls hold them
+        spec.add_exclude(bodyname1="world", bodyname2=body)
+
+
+class BaseLatch:
+    """
+    The latch on the table (``build``'s base_latch): its magnet pulls the door's inner face
+    with ``BASE_LATCH_MAGNET`` while the block is up and its back within
+    ``BASE_LATCH_MAGNET_REACH`` of the face (an equal pull on the block). ``caught``: the door
+    has been on it. Call ``step`` after every physics step.
+    """
+
+    def __init__(self, model) -> None:
+        self.model = model
+        self.door = model.body("door").id
+        self.block = model.body("latch_block").id
+        self.site = model.site("latch_magnet").id
+        self.q_push = int(model.joint("latch_push").qposadr[0])
+        self.q_yaw = int(model.joint("latch_yaw").qposadr[0])
+        self.caught = False
+        self.pulling = False
+        self.deepest = 0.0  # m: the furthest the door pushed the block down
+
+    def gap(self, data) -> float:
+        """m: the magnet off the door's inner face (< 0: on the door's other side)."""
+        door = data.body(self.door)
+        return float(-(data.site_xpos[self.site] - door.xpos) @ door.xmat.reshape(3, 3)[:, 2])
+
+    def step(self, data) -> None:
+        data.xfrc_applied[[self.door, self.block]] = 0.0
+        push = float(data.qpos[self.q_push])
+        self.deepest = max(self.deepest, push)
+        door = data.body(self.door)
+        r = door.xmat.reshape(3, 3)
+        p = data.site_xpos[self.site]
+        across = float((p - door.xpos) @ r[:, 0])  # along the door from its hinge
+        gap = self.gap(data)
+        self.pulling = (push < 0.003 and -0.003 < gap < BASE_LATCH_MAGNET_REACH
+                        and 0.0 < across < 0.605)  # fmt: skip
+        if not self.pulling:
+            return
+        if gap < 0.002:
+            self.caught = True
+        f = BASE_LATCH_MAGNET * -r[:, 2]  # the door to the latch: out of its inner face
+        for body, force in ((self.door, f), (self.block, -f)):
+            data.xfrc_applied[body, :3] = force
+            data.xfrc_applied[body, 3:] = np.cross(p - data.xipos[body], force)
+
+    def state(self, data) -> dict:
+        return {
+            "pushed_mm": round(1000 * float(data.qpos[self.q_push]), 1),
+            "pushed_most_mm": round(1000 * self.deepest, 1),
+            "yaw_deg": round(float(np.degrees(data.qpos[self.q_yaw])), 2),
+            "gap_mm": round(1000 * self.gap(data), 1),
+            "magnet": bool(self.pulling),
+            "caught": self.caught,
+        }
 
 
 def _twofg(tool0) -> None:

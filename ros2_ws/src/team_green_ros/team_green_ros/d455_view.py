@@ -10,7 +10,7 @@ nearer than ~0.4 m). Enter in its terminal saves frames there (``capture_poses``
 
 It only reads from the hardware server (``rgbd``, ``joints``): it never moves the robot.
 
-- ``/d455/cloud`` (PointCloud2, ``base_link``): the last frame's depth, coloured;
+- ``/d455/cloud`` (PointCloud2, ``base``): the last frame's depth, coloured;
 - ``/d455/markers``: the camera (arrow), the knob's side face where ``--cabinet`` puts it (a
   rectangle: blue, green once the depth covers it), the knob there (magenta), the knob seen in
   the depth (cyan), and a text: points on the face, the knob seen and how far from where the
@@ -47,7 +47,7 @@ from team_solution.hw_client import HardwareClient, HardwareError
 from team_solution.icp_check import FACE, FACE_DEPTH, axes, side_face
 from team_solution.joint_trajectory import JOINT_NAMES
 
-FRAME = "base_link"
+FRAME = "base"  # the controller's Base (our poses); the URDF's base_link is turned 180 deg
 ACTUAL_1112 = [0.0571, 0.0336, -1.594, 0.0051]  # the cabinet where the knob was gripped, 11.12.
 STRIDE = 3  # pixels: the cloud from every 3rd (240 x 427 at most)
 MIN_Z, MAX_Z = 0.25, 2.5  # m along the camera's axis

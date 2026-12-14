@@ -42,6 +42,8 @@ Open the cabinet's door. There are two ways, both in the branch:
 | `mujoco_cell/door_plan.py`, `door_demo.py`, `door_cell.py` | the same for the suction door task; `Clearance` checker |
 | `team_solution/knob.py` | the knob task: detection (`find_disc`, `find_bar`, `look`, `detect`, `annotate`), plan, `open_by_knob`, CLI |
 | `team_solution/knob_workflow.py` | `make knob-workflow`: face (ICP, or `--aruco`) → wrist 3 round → knob → straight to `open_by_knob(found=)`; RViz node `team_green_ros/knob_workflow.py`, `config/workflow.rviz`; `docs/aruco_marker.pdf` |
+| `team_green_ros/knob_workflow.py` (`RvizShow`), `config/workflow.rviz` | `make knob-workflow` / `make latch-sim-rviz` (`--latch`): the step, the cloud, ICP's fit (CAD points), the rough knob + search circle, the knob found, the hinge from the force + the way on (each chunk), the motions, the latch's inner face |
+| `team_solution/latch_workflow.py`, `mujoco_cell/latch_demo.py` | `make latch-sim`: knob workflow → door past our latch on the table and back onto it → the door's inner face from the latch's marker → TCP square to it. Latch: `world.BASE_LATCH_*`, `BaseLatch`, `models/base_latch/`; `docs/latch_aruco_marker.pdf` |
 | `team_solution/knob_net.py`, `models/knob_centre.onnx` | the key cylinder by Rahul's centre detector (ONNX, OpenCV DNN): the robot's detector (`--detector auto`) |
 | `team_solution/knob.yaml` | **the measured numbers**: bar width/length/thickness, disc height above the edge, disc diameter, the 2FG7's tips (160 mm) and reading offset (33.9 mm). Read by the task and the cell |
 | `team_solution/door.py`, `door_cell.json` | door task (suction); the CAD's poses for both tasks |
@@ -311,8 +313,22 @@ RViz (`plan.rviz`) shows three things:
   76 mm its centre agrees across views to 2 mm (the depth's knob drifts 13 mm). Plane
   orientation from depth agrees with the ArUco to ~2 deg. `side_plane` does not correct the
   scale (accepted for now): its knob is ~4 cm off along the face's normal and sideways.
-- **ICP for the workflow's face** (the default) needs tuning on real depth: 11.12. pose3 put the
-  knob 55 mm off (the 20 cm search covers it; the touch takes the depth). Use `--aruco` until then.
+- **The latch on the table (sim only).** Its mounting (profile height, where along the door,
+  the 30 mm overlap with the door's lower edge), its springs and its magnet are GUESSes
+  (`world.BASE_LATCH_*`); `latch_workflow.LATCH_AT` is where the sim has it. Measure them. On the
+  robot, the camera can't get nearer the marker than ~0.8 m (the TCP stays above z = 0.05 m), so
+  the marker fit relies on the latch being upright and on the depth. Next steps after "TCP square
+  to the door's inner face": to come.
+
+- **ICP for the workflow's face** (the default) now merges the depth from 14.12.'s live1-3
+  (`knob_workflow.ICP_POSES`). Sim: within 0.5 mm at the CAD's and 11.12.'s cabinets. Untried in
+  the workflow on the robot: run `make knob-workflow WORKFLOW_ARGS="--find-only --scale 0.1"`
+  first and compare ICP's CAD (pink) with the cloud in RViz. The D455's ~6 % long depth (above)
+  may shift it; the 20 cm search and the touch cover a few cm. On 11.12. pose3 alone put the
+  knob 55 mm off.
+- **The door opens in steps** (a stop per chunk: the force read still, the hinge refitted, the
+  next chunk planned). Smoother, proposed: bigger chunks once the hinge fit settles, and the
+  latch's 1 deg chunks as one watched path.
 - **ArUco workflow on the robot, untried.** `--aruco --find-only` at 10 % first; check that pose3 sees
   the marker (the readout and `/workflow/camera`), that the knob is found (two looks agree), and
   `knob_from_cad_mm` / `cabinet` in the log against 11.12.'s grip (`0.0571 0.0336 -1.594`).

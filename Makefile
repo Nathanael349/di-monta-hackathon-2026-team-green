@@ -7,7 +7,7 @@ URL  ?= http://localhost:8080
 .PHONY: install-sim mujoco-model mujoco mujoco-headless mujoco-door ros-mujoco door door-cell door-plan
 .PHONY: door-moveit locate install-viz sweep collect collect-moving capture
 .PHONY: mujoco-knob mujoco-knob-cell knob knob-drift knob-moveit knob-plan knob-sweep
-.PHONY: icp-check icp-view d455-view knob-workflow side-plane side-plane-view
+.PHONY: icp-check icp-view d455-view knob-workflow latch-sim latch-sim-rviz side-plane side-plane-view
 
 # make door: DOOR_ARGS="--confirm --scale 0.1" (ask before each stage, 10 % speed)
 DOOR_ARGS ?=
@@ -68,6 +68,9 @@ help:
 	@echo "                    (SIDE_PLANE_ARGS=\"--replay <captures>\": no robot); make side-plane-view: in RViz"
 	@echo "make knob-workflow URL=...  face (ICP, or --aruco) -> knob -> grip, turn, open, shown in RViz"
 	@echo "make knob-moveit URL=...  the same, free moves planned by MoveIt (make ros-mujoco first)"
+	@echo "make latch-sim      the knob workflow, the door onto the latch on the table, the TCP square to"
+	@echo "                    the door's inner face from the latch's marker: all in MuJoCo (LATCH_ARGS)"
+	@echo "make latch-sim-rviz the same, shown in RViz too (rough knob, knob, hinge from the force, way on)"
 	@echo "make knob-plan      how close each move of the knob task comes to the cell and itself"
 	@echo "make knob-sweep     the knob task told the cabinet a little off (ICP's error), ~30 min"
 	@echo "make door-cell      measure the door and knob in the CAD -> team_solution/door_cell.json"
@@ -276,6 +279,27 @@ WORKFLOW_ARGS ?=
 knob-workflow: ros-build
 	$(XHOST)
 	$(ROS_RUN) bash -c 'ros2 launch team_green_ros view.launch.py rviz:=workflow.rviz > /dev/null 2>&1 & ros2 run team_green_ros knob_workflow --url $(URL) $(WORKFLOW_ARGS)'
+
+# The knob workflow, then the latch on the table (team_solution.latch_workflow), in the MuJoCo
+# cell with the latch (mujoco_cell.latch_demo, port 8082): one command, the window shows it.
+# LATCH_ARGS="--aruco" (the knob's face from its marker), "--headless --rate 3", "--confirm"
+LATCH_ARGS ?=
+latch-sim: data/ur20_mujoco/ur20.xml
+	PYTHONPATH= $(BIN)/python -m mujoco_cell.latch_demo $(LATCH_ARGS)
+
+# The same, shown in RViz too (knob_workflow --latch: the rough knob, the knob, the hinge from the
+# force, the way on, the inner face): the MuJoCo window serves the cell (latch_demo --serve,
+# LATCH_SIM_ARGS="--rate 2"), RViz's node runs the workflow against it. LATCH_ARGS as above
+# (the workflow's: "--aruco", "--confirm", ...); ROS_DOMAIN_ID=43 if another RViz runs.
+LATCH_PORT ?= 8082
+LATCH_SIM_ARGS ?=
+latch-sim-rviz: ros-build data/ur20_mujoco/ur20.xml
+	$(XHOST)
+	PYTHONPATH= $(BIN)/python -m mujoco_cell.latch_demo --serve --port $(LATCH_PORT) $(LATCH_SIM_ARGS) & sim=$$!; \
+	trap 'kill $$sim 2>/dev/null' EXIT INT TERM; \
+	until curl -sf http://localhost:$(LATCH_PORT)/api/info > /dev/null; do \
+		kill -0 $$sim 2>/dev/null || exit 1; sleep 1; done; \
+	$(ROS_RUN) bash -c 'ros2 launch team_green_ros view.launch.py rviz:=workflow.rviz > /dev/null 2>&1 & ros2 run team_green_ros knob_workflow --latch --url http://localhost:$(LATCH_PORT) $(LATCH_ARGS)'
 
 knob-moveit: ros-build
 	$(ROS_RUN) ros2 run team_green_ros knob_task --url $(URL) $(KNOB_ARGS)
