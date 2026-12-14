@@ -7,11 +7,15 @@ URL  ?= http://localhost:8080
 .PHONY: install-sim mujoco-model mujoco mujoco-headless mujoco-door ros-mujoco door door-cell door-plan
 .PHONY: door-moveit locate install-viz sweep collect collect-moving capture
 .PHONY: mujoco-knob mujoco-knob-cell knob knob-drift knob-moveit knob-plan knob-sweep
+.PHONY: icp-check icp-view d455-view
 
 # make door: DOOR_ARGS="--confirm --scale 0.1" (ask before each stage, 10 % speed)
 DOOR_ARGS ?=
 KNOB_ARGS ?=
 DRIFT_FILE ?= data/knob_drift.json
+ICP_ARGS ?= data/captures/20261211-124123 --poses pose2 pose3 --actual 0.0571 0.0336 -1.594 0.0051
+ICP_VIEW ?= data/icp_check.json
+D455_ARGS ?=
 LOCATE_ARGS ?=
 SWEEP_ARGS ?=
 # own PC: SIM_ARGS="--replay data/cell_recordings --points data/points.yaml"
@@ -58,6 +62,8 @@ help:
 	@echo "make mujoco-knob-cell  that cell alone, a server on $(MUJOCO_URL), for:"
 	@echo "make knob URL=...   the knob task as a client (KNOB_ARGS=\"--confirm --scale 0.1\")"
 	@echo "make knob-drift     the knob task, then the force drift swept in free air (DRIFT_FILE)"
+	@echo "make icp-check      ICP on recorded captures against the actual pose; make icp-view: in RViz"
+	@echo "make d455-view URL=...  the wrist camera live in RViz as you move the arm; Enter saves frames"
 	@echo "make knob-moveit URL=...  the same, free moves planned by MoveIt (make ros-mujoco first)"
 	@echo "make knob-plan      how close each move of the knob task comes to the cell and itself"
 	@echo "make knob-sweep     the knob task told the cabinet a little off (ICP's error), ~30 min"
@@ -235,6 +241,20 @@ knob:
 # (the next run: KNOB_ARGS="... --drift $(DRIFT_FILE)")
 knob-drift:
 	$(BIN)/python -m team_solution.knob --url $(URL) --measure-drift $(DRIFT_FILE) $(KNOB_ARGS)
+
+# how good ICP is: fit recorded captures, compare with the actual pose (team_solution.icp_check),
+# then show it in RViz with the robot (MoveIt, SimHardware: nothing moves the robot)
+icp-check:
+	PYTHONPATH= $(BIN)/python -m team_solution.icp_check $(ICP_ARGS) --out $(ICP_VIEW)
+
+icp-view: ros-build
+	$(XHOST)
+	$(ROS_RUN) bash -c 'ros2 run team_green_ros fit_view $(ICP_VIEW) & $(ROS_LAUNCH) sim:=true'
+
+# the wrist D455 live in RViz while you move the arm (reads only: rgbd, joints); Enter saves frames
+d455-view: ros-build
+	$(XHOST)
+	$(ROS_RUN) bash -c 'ros2 launch team_green_ros view.launch.py > /dev/null 2>&1 & ros2 run team_green_ros d455_view --url $(URL) $(D455_ARGS)'
 
 knob-moveit: ros-build
 	$(ROS_RUN) ros2 run team_green_ros knob_task --url $(URL) $(KNOB_ARGS)

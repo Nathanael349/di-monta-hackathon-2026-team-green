@@ -4,6 +4,13 @@ Newest first. One line per change that matters to a teammate or the jury.
 
 ## [Unreleased]
 
+- `make d455-view URL=...`: the wrist D455 live in RViz (coloured depth in the base frame, the
+  arm) as you move the arm, with the knob's side face where the cabinet is thought to be and
+  how much of it the depth sees, and where the knob shows in the depth. Enter saves frames for
+  `icp_check`. It only reads from the server.
+- `make icp-check` / `make icp-view`: fit the cabinet to recorded depth captures (each pose and
+  merged), print the knob's error against where it really is, and show the depth, the fitted
+  and the actual cabinet superimposed in RViz (`fit_view`, `/fit/markers`).
 - `make knob-drift` (`--measure-drift FILE`): after the door, the arm sweeps its arc in free air
   and records the force estimate's drift with the pose; `--drift FILE` takes it out of what the
   hinge correction and the pressing watch read.

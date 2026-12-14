@@ -224,6 +224,14 @@ RViz (`plan.rviz`) shows three things:
   Now `Pressing` stops a chunk at 8 N pressing in and `ease_out` draws the knob back out; the
   arc is aimed 4 N outwards (`PULL`); the probe moves outward only; the touch is ~3 mm/s and
   stops at 8 N (a 12 N stop at 16 mm/s pushed the sim's knob 1.6–3.7 mm in: keyed).
+- **How good ICP is** (`make icp-check`, `make icp-view`: RViz, 11.12.'s pose2/pose3 against
+  the cabinet the knob was gripped at). Each fit is repeatable (rms 2–2.4 mm) but the knob comes
+  out 53 mm off merged (depth +9, across the bar +51, up +9), 74 mm pose2 alone, 55 mm pose3.
+  In RViz the measured depth sits on the fitted cabinet, not on the actual one: ICP fits the
+  cloud; the cloud (camera: hand-eye or depth) or the CAD's knob position on the door is off.
+  Neither capture sees the knob's side face, so they can't tell which. A 5.5 cm circle round
+  the merged fit's knob holds the real one (8 cm for any pose / start); a second ICP solution
+  (2 of 6 random starts, same rms) is 4 cm off in depth.
 - **Hinge sweep** (`knob_sweep --hinge`, rate 4, docs/mujoco.md): the hinge ±15 mm off in
   either direction or both, and 30 mm out of the front: open to 90°, the knob ≤ 0.26 mm in,
   never keyed; 30 mm towards the knob stops at `HINGE_MAX`. The old estimator did the same in
@@ -282,6 +290,16 @@ RViz (`plan.rviz`) shows three things:
 - **ROS image** needs `python3-opencv` (`docker/ros2.Dockerfile`; `make ros-setup`).
 
 ## Open items / before the robot
+
+- **Camera or CAD?** In the slot, with the cabinet where the knob is gripped (or the day's
+  placement in `--cabinet`), run `make d455-view URL=http://localhost:8080 D455_ARGS="--cabinet
+  DX DY YAW UP --save-to data/captures/<that day's capture folder>"` and move the arm (pendant
+  or freedrive) until the readout says the side face is seen (≥ 0.4 m away: the task's far
+  look, 0.45 m and 30° off square, sees it in the sim). "knob in the depth: … mm across, … up"
+  is where the depth shows the knob against where the pose puts it: ~0 means the camera is
+  right and ICP's 5 cm is the CAD's knob position on the door (correct `AXIS_DOOR`); ~5 cm
+  means the camera (hand-eye / depth) is off. Enter saves 3 frames (`live1`, ...) for
+  `make icp-check ICP_ARGS="<folder> --poses pose2 pose3 live1 --actual ..."`.
 
 - **The force drift** (`Drift`, `knob-drift`): measured in free air 9 cm out of the knob's
   path, the arm's pose a little off the one holding the knob; untried on the robot.

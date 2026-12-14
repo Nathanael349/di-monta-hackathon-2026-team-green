@@ -37,6 +37,16 @@ Visualization Manager:
         History Policy: Keep Last
         Reliability Policy: Reliable
       Namespaces: {}
+    - Class: rviz_default_plugins/MarkerArray
+      Name: ICP check (depth, fits, actual)
+      Enabled: true
+      Topic:
+        Value: /fit/markers
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Namespaces: {}
     - Class: rviz_default_plugins/Image
       Name: Knob detection (task looks)
       Enabled: true
