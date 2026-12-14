@@ -42,6 +42,7 @@ Open the cabinet's door. There are two ways, both in the branch:
 | `mujoco_cell/door_plan.py`, `door_demo.py`, `door_cell.py` | the same for the suction door task; `Clearance` checker |
 | `team_solution/knob.py` | the knob task: detection (`find_disc`, `find_bar`, `look`, `detect`, `annotate`), plan, `open_by_knob`, CLI |
 | `team_solution/knob_workflow.py` | `make knob-workflow`: face (ICP, or `--aruco`) → wrist 3 round → knob → straight to `open_by_knob(found=)`; RViz node `team_green_ros/knob_workflow.py`, `config/workflow.rviz`; `docs/aruco_marker.pdf` |
+| `team_solution/knob_net.py`, `models/knob_centre.onnx` | the key cylinder by Rahul's centre detector (ONNX, OpenCV DNN): the robot's detector (`--detector auto`) |
 | `team_solution/knob.yaml` | **the measured numbers**: bar width/length/thickness, disc height above the edge, disc diameter, the 2FG7's tips (160 mm) and reading offset (33.9 mm). Read by the task and the cell |
 | `team_solution/door.py`, `door_cell.json` | door task (suction); the CAD's poses for both tasks |
 | `team_solution/cabinet.py`, `locate.py`, `intake.py`, `sweep.py` | ICP localisation, `make locate` (`--planar`, `--intake`), `make collect` / `sweep` |
@@ -118,6 +119,12 @@ RViz (`plan.rviz`) shows three things:
 
 ## The knob task: state and decisions
 
+- **The detector on the robot is Rahul's centre detector** (14.12., `knob_net`; OpenCV's circle
+  stays for the sim and as `--detector opencv`). Its heatmap peak is the key cylinder's face; the
+  ray onto the plane, the bar and the checks are as before, but no size check (it gives no size).
+  10.12.'s real frames: 1.1 / 1.4 mm from OpenCV's (peaks 0.91 / 0.78). ONNX fp32: the fp16 file
+  is half the size but OpenCV 4.6 (the ROS image) can't read it. `feat/vision_model`'s YOLO
+  (15 phone photos) found nothing in the robot's frames.
 - **Perception is real, not hardcoded.** The CAD position only aims the camera and limits the
   search to ±6 cm (`ROI`). The disc comes from OpenCV `HoughCircles`, refined by `fitEllipse`,
   and the bar from threshold + `connectedComponents` + `minAreaRect`. The ray is intersected

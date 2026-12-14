@@ -499,6 +499,14 @@ check, a test). Watched at 30 N (`DRIFT_LIMIT`). `--drift FILE`: `Drift` takes t
 change since shut out of what the hinge fit and `Pressing` read. In the sim the estimate has no
 drift (the table reads 0).
 
+### The knob's detector: the robot's and the sim's
+
+On the robot the key cylinder is found by Rahul's centre detector (`feat/center-detector`'s
+ResNet-18 heatmap model, run from its ONNX export by OpenCV: `team_solution/knob_net.py`); the
+sim's plain grey disc means nothing to it (peak 0.00), so the sim keeps OpenCV's circle
+(`find_disc`). `--detector auto` (the default of `knob` and `knob_workflow`) picks by the server:
+the MuJoCo cell reports its door's truth, the robot doesn't.
+
 ### The whole workflow from an ArUco marker
 
 `team_solution/knob_workflow.py`. The knob's side face comes from ICP by default (the depth

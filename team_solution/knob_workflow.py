@@ -489,6 +489,9 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--marker-depth", type=float, default=MARKER_DEPTH,
                     help="m: the marker's face out of the knob's edge")  # fmt: skip
     ap.add_argument("--drift", metavar="FILE", help="knob.py's --drift")
+    ap.add_argument("--detector", default="auto", choices=("auto", "net", "opencv"),
+                    help="the key cylinder in the image: auto = the centre detector on the "
+                         "robot, OpenCV's circle in the sim")  # fmt: skip
     ap.add_argument("--marker-pdf", metavar="FILE", help="write the marker to print (A4), exit")
     return ap
 
@@ -539,6 +542,7 @@ def main(argv: list[str] | None = None, show: Show | None = None) -> int:
         logging.info("the marker to print: %s", marker_pdf(args.marker_pdf, aruco))
         return 0
     hw = HardwareClient(args.url)
+    knob.choose_detector(hw, args.detector)
     cell = DoorCell.load(args.cell)
     term = dt.Terminal() if sys.stdin.isatty() and args.confirm else None
     try:

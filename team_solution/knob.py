@@ -245,6 +245,10 @@ SCALE_TOL = 0.15  # the disc's size may be this far off what its distance predic
 MAX_VIEW = np.radians(35)  # the ray and the door's normal; more: a pixel moves the point a lot
 UP_TOL = np.radians(15)  # the bar this far off upright: it's turned, or wrongly found
 ROI = 0.06  # m round where the disc is expected, searched in the image
+# what finds the key cylinder in the image: "net" (Rahul's centre detector, knob_net: the robot's
+# frames), "opencv" (find_disc: the circle; the sim's plain disc, which the net doesn't know).
+# The command lines set it (choose_detector: "auto", the net on the robot, OpenCV in the sim)
+DETECTOR = "opencv"
 
 
 # ---------------------------------------------------------------- geometry
@@ -511,6 +515,20 @@ class Look:
     view_deg: float  # the ray against the door's normal
 
 
+def choose_detector(hw, name: str = "auto") -> str:
+    """Set ``DETECTOR``: ``name``, or for "auto" the net on the robot and OpenCV in the sim (the
+    MuJoCo cell reports its door's truth, the robot doesn't)."""
+    global DETECTOR
+    if name == "auto":
+        name = "opencv" if dt._truth(hw) is not None else "net"
+    if name not in ("net", "opencv"):
+        raise ValueError(f"detector {name!r}: net or opencv")
+    DETECTOR = name
+    log.info("the knob detector: %s", {"net": "the centre detector (knob_net)",
+                                        "opencv": "OpenCV's circle (find_disc)"}[name])  # fmt: skip
+    return name
+
+
 def look(frame: dict, cell: DoorCell, guess, t_flange_cam=None, roi: float = ROI) -> Look:
     """
     The knob in one frame: the disc's pixel, its ray onto the door's plane shifted out to the disc's
@@ -531,7 +549,16 @@ def look(frame: dict, cell: DoorCell, guess, t_flange_cam=None, roi: float = ROI
     s0 = float(np.linalg.norm(np.asarray(guess) - t_bc[:3, 3]))
     r_px = k["fx"] * DISC_D / 2 / s0
     half = int(k["fx"] * roi / s0)
-    disc = find_disc(np.asarray(frame["color"]), uv, r_px, half)
+    if DETECTOR == "net":  # the key cylinder's centre; its size isn't measured
+        from team_solution import knob_net
+
+        hit = knob_net.locate(np.asarray(frame["color"]), near=uv, radius=half)
+        if hit is None:
+            raise DoorError(f"the centre detector found no key cylinder within {roi * 100:g} cm "
+                            f"of where the knob should be (pixel {uv.round()})")  # fmt: skip
+        disc = {"u": hit.u, "v": hit.v, "r": None, "peak": hit.peak}
+    else:
+        disc = find_disc(np.asarray(frame["color"]), uv, r_px, half)
     if disc is None:
         raise DoorError(f"no bright disc within {roi * 100:g} cm of where the knob should be "
                         f"(pixel {uv.round()})")  # fmt: skip
@@ -544,7 +571,9 @@ def look(frame: dict, cell: DoorCell, guess, t_flange_cam=None, roi: float = ROI
     # disc square to the camera looks bigger than at the middle (11 % at 25 deg)
     cos_b = float(np.dot(ray, t_bc[:3, 2]))
     expect = k["fx"] * DISC_D / 2 / s * np.sqrt(np.cos(view) / max(cos_b, 0.1) ** 3)
-    if abs(disc["r"] / expect - 1) > SCALE_TOL:
+    if disc["r"] is None:  # the net: the size it should have there (find_bar's scale)
+        disc["r"] = float(expect)
+    elif abs(disc["r"] / expect - 1) > SCALE_TOL:
         raise DoorError(f"the disc is {disc['r']:.1f} px across, {expect:.1f} px expected at "
                         f"{s:.3f} m: a wrong blob, plane or calibration")  # fmt: skip
     way = find_bar(np.asarray(frame["color"]), disc, k["fx"] * BAR_L / s)
@@ -1662,6 +1691,9 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--open-deg", type=float, default=MAX_OPEN, help="pull the door this far")
     ap.add_argument("--cabinet", nargs="+", type=float, metavar="DX DY YAW [LEAN_AWAY LEAN_X]",
                     help="where the cabinet is, if not where the CAD has it")  # fmt: skip
+    ap.add_argument("--detector", default="auto", choices=("auto", "net", "opencv"),
+                    help="the key cylinder in the image: auto = the centre detector on the "
+                         "robot, OpenCV's circle in the sim")  # fmt: skip
     ap.add_argument(
         "--measure-drift",
         metavar="FILE",
@@ -1687,6 +1719,7 @@ def main(argv: list[str] | None = None, planner: Planner | None = None, seen=Non
     args = parser().parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     hw = HardwareClient(args.url)
+    choose_detector(hw, args.detector)
     cell, cabinet = load_cell(args)
     term = dt.Terminal() if sys.stdin.isatty() and args.confirm else None
     drift = Drift.load(args.drift) if args.drift else None

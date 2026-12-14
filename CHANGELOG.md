@@ -4,6 +4,13 @@ Newest first. One line per change that matters to a teammate or the jury.
 
 ## [Unreleased]
 
+- On the robot the knob's key cylinder is found by Rahul's centre detector (`feat/center-detector`,
+  the 11.12. model) instead of OpenCV's circle: `team_solution/knob_net.py` runs its ONNX export
+  (`team_solution/models/knob_centre.onnx`, 45 MB) with OpenCV's DNN module, no PyTorch. On the
+  robot's 10.12. frames it lands 1.1 and 1.4 mm from where the grip followed. `--detector
+  auto|net|opencv` (`knob`, `knob_workflow`): auto is the net on the robot, OpenCV in the sim (the
+  net doesn't know the sim's plain disc). The YOLO model of `feat/vision_model` found no knob in
+  the robot's frames (trained on 15 phone photos) and isn't used.
 - `make knob-workflow URL=...`: the whole knob task in one command (`team_solution.knob_workflow`),
   shown in RViz (step, face, knob, hinge, each motion's path, the camera's looks). The knob's
   side face from ICP at pose3 (default; needs tuning on real data), or with `--aruco` from a

@@ -221,11 +221,13 @@ def test_the_knob_tasks_moveit_scene_has_the_2fg7_the_lock_and_no_rocker():
     assert abs(radius[0] - radius[1]) < 1e-9  # round the hinge
 
 
+@pytest.mark.parametrize("detector, tol", [("opencv", 1e-3), ("net", 2.5e-3)])
 @pytest.mark.parametrize("name", ["far", "near"])
-def test_the_knob_detector_on_the_real_knob(name):
+def test_the_knob_detector_on_the_real_knob(name, detector, tol, monkeypatch):
     """The real D455 frames of the knob (slot 10.12., cropped): the silver key cylinder on the
     black bar, 45 cm and 30 cm away, 24 and 31 deg slanted. The detector finds the disc where it
-    did on the robot (the grip that followed held the bar), and the bar upright."""
+    did on the robot (the grip that followed held the bar), and the bar upright. The centre
+    detector (``knob_net``, the robot's default) within 2.5 mm of it (1.1, 1.4)."""
     import json
 
     import cv2
@@ -238,9 +240,10 @@ def test_the_knob_detector_on_the_real_knob(name):
     frame = {"color": color, **meta}
     cell = knob.DoorCell.load().moved(np.array(meta["cabinet"]))
     then = np.array(meta["disc_found_then"])
+    monkeypatch.setattr(knob, "DETECTOR", detector)
     got, why = knob.detect(frame, cell, knob.nominal_disc(cell))
     assert got is not None, why
-    assert np.linalg.norm(got.disc - then) < 1e-3
+    assert np.linalg.norm(got.disc - then) < tol
     _, _, up = knob.door_plane(cell)
     assert got.along @ up > np.cos(np.radians(3))
     assert knob.annotate(frame, cell, then, got).shape == color.shape
@@ -261,3 +264,32 @@ def test_the_workflow_places_the_cabinet_by_its_knobs_face():
     n0, _, _ = knob.door_plane(cell)
     assert np.allclose(kw.placed(cell, n0, cell.door_point(knob.AXIS_DOOR)), np.eye(4), atol=1e-9)
     assert np.allclose(kw.upright([0.6, 0.8, 0.0]), [0, 0, 1])
+
+
+def test_the_centre_detector_says_not_found_where_there_is_no_knob():
+    """``knob_net`` on a frame without the knob (grey) and searched away from it: nothing; the
+    auto choice is the net on the robot, OpenCV in the sim."""
+    import cv2
+
+    from team_solution import knob, knob_net
+
+    assert knob_net.locate(np.full((720, 1280, 3), 90, np.uint8)) is None
+    color = cv2.cvtColor(cv2.imread(str(Path(__file__).parent / "data/knob_real/near.png")),
+                         cv2.COLOR_BGR2RGB)  # fmt: skip
+    hit = knob_net.locate(color)
+    assert hit is not None and hit.peak > knob_net.MIN_PEAK
+    assert knob_net.locate(color, near=(hit.u + 120, hit.v), radius=40) is None
+
+    class Robot:
+        def state(self):
+            return {}
+
+    class Sim:
+        def state(self):
+            return {"door": {"deg": 0.0}}
+
+    try:
+        assert knob.choose_detector(Robot()) == "net"
+        assert knob.choose_detector(Sim()) == "opencv"
+    finally:
+        knob.DETECTOR = "opencv"
