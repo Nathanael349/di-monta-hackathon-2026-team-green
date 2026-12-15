@@ -225,7 +225,8 @@ FORCE_LIMIT = 70.0  # N
 # stopped over PUSH_STOP, the arm backs out along u till it pulls), the arc is aimed to pull it
 # out a little (PULL: the knob on its outer stop, where the force is linear in the arc's error),
 # and the stiffness is probed outwards only.
-PUSH_STOP = 8.0  # N: the radial force pressing the knob in (since shut) that stops a chunk
+# 15.12.: 8 N stopped the door at 16 deg on ~10 N pushes: 20
+PUSH_STOP = 20.0  # N: the radial force pressing the knob in (since shut) that stops a chunk
 PULL = 4.0  # N: the arc aimed to pull the knob out this much (the fit's zero, moved out)
 HINGE_SIGMA = 0.010  # m: how far ICP's hinge may be off (1 sigma): the prior's weight
 FORCE_SIGMA = 5.0  # N: the force's noise and drift between two chunk ends (1 sigma). REAL: the
@@ -240,7 +241,7 @@ PROBE = 0.0002  # m: the knob moved this far out along u (never in) for the stif
 PROBE_MAX = 0.002  # m, doubled until the force changes by PROBE_FORCE
 PROBE_FORCE = 8.0  # N
 STIFF = (2e3, 5e5)  # N/m: the stiffness measured is held within these (2 N/mm .. 500 N/mm)
-RETRIES = 3  # force stops in a row while opening the door, each refitting the hinge, then give up
+RETRIES = 10  # force stops in a row opening the door, each refitting the hinge (15.12.: 3 -> 10)
 POLL = 0.05  # s between looks at the robot during a watched move
 START_WAIT = 30.0  # s: a watched path not begun by then is an error (the server checks it first)
 MAX_OPEN = 90.0  # deg: the door is pulled this far before the fingers let go
@@ -276,6 +277,13 @@ ROLL = 1.0  # +1: the fingers close along the bar's width one way, -1: the other
 SCALE_TOL = 0.15  # the disc's size may be this far off what its distance predicts
 MAX_VIEW = np.radians(35)  # the ray and the door's normal; more: a pixel moves the point a lot
 UP_TOL = np.radians(15)  # the bar this far off upright: it's turned, or wrongly found
+# 15.12.'s cabinet: a black swing handle on the black edge, which find_bar can't separate. True:
+# a bar not found, or found off upright, is taken upright (the lock is shut), not an error
+BAR_UPRIGHT = True
+# False (15.12., robot.yaml knob.touch): no touches before the grip, straight in on the look's
+# disc moved DEPTH_OFFSET along the way in (- : the face nearer than the look has it)
+TOUCH = True
+DEPTH_OFFSET = 0.0  # m
 ROI = 0.06  # m round where the disc is expected, searched in the image
 # what finds the key cylinder in the image: "net" (Rahul's centre detector, knob_net: the robot's
 # frames), "opencv" (find_disc: the circle; the sim's plain disc, which the net doesn't know).
@@ -579,6 +587,38 @@ def choose_detector(hw, name: str = "auto") -> str:
     return name
 
 
+_RING: list = []  # [model], loaded once; [None]: not available (no torch, no file)
+
+
+def _ring(rgb: np.ndarray, uv, fx: float):
+    """The ring model (vision/center_detector/ring.py) round the centre detector's pixel: the
+    key cylinder's ring, refined by its edge, or ``None`` (no model, or it failed)."""
+    import sys
+
+    if not _RING:
+        here = str(Path(__file__).resolve().parents[1] / "vision" / "center_detector")
+        try:
+            sys.path.insert(0, here)
+            import ring
+
+            _RING.append((ring, ring.load()))
+            log.info("the ring model: %s", here)
+        except Exception as err:  # noqa: BLE001  the demo goes on with the centre only
+            log.warning("no ring model (%s): the centre detector's point only", err)
+            _RING.append(None)
+    if _RING[0] is None:
+        return None
+    import cv2
+
+    ring, model = _RING[0]
+    try:
+        return ring.locate(model, cv2.cvtColor(np.ascontiguousarray(rgb[..., :3]),
+                                               cv2.COLOR_RGB2BGR), uv, fx)  # fmt: skip
+    except Exception as err:  # noqa: BLE001
+        log.warning("the ring model failed: %s", err)
+        return None
+
+
 def look(frame: dict, cell: DoorCell, guess, t_flange_cam=None, roi: float = ROI) -> Look:
     """
     The knob in one frame: the disc's pixel, its ray onto the door's plane shifted out to the disc's
@@ -607,6 +647,12 @@ def look(frame: dict, cell: DoorCell, guess, t_flange_cam=None, roi: float = ROI
             raise DoorError(f"the centre detector found no key cylinder within {roi * 100:g} cm "
                             f"of where the knob should be (pixel {uv.round()})")  # fmt: skip
         disc = {"u": hit.u, "v": hit.v, "r": None, "peak": hit.peak}
+        rg = _ring(np.asarray(frame["color"]), (hit.u, hit.v), k["fx"])
+        if rg is not None and rg.source != "disagree":  # the ring's centre (its size reads up
+            # to ~17 % large on 10.12.'s frames: not used for the size check)
+            disc.update(u=float(rg.center[0]), v=float(rg.center[1]))
+            log.info("ring (%s): (%.1f, %.1f) px, r %.1f px, %.3f m by its size", rg.source,
+                     *rg.center, rg.axes[0], rg.distance_m)  # fmt: skip
     else:
         disc = find_disc(np.asarray(frame["color"]), uv, r_px, half)
     if disc is None:
@@ -628,13 +674,21 @@ def look(frame: dict, cell: DoorCell, guess, t_flange_cam=None, roi: float = ROI
                         f"{s:.3f} m: a wrong blob, plane or calibration")  # fmt: skip
     way = find_bar(np.asarray(frame["color"]), disc, k["fx"] * BAR_L / s)
     if way is None:
-        raise DoorError("no bar round the disc")
-    q, _, _ = ray_plane(disc["u"] + 20 * way[0], disc["v"] + 20 * way[1], k, t_bc, n, d_face)
-    along = (q - p) / np.linalg.norm(q - p)
-    along *= np.sign(along @ up) or 1.0  # the way that points up
+        if not BAR_UPRIGHT:
+            raise DoorError("no bar round the disc")
+        log.warning("no bar round the disc: taken upright (BAR_UPRIGHT)")
+        along = np.asarray(up, float)
+    else:
+        q, _, _ = ray_plane(disc["u"] + 20 * way[0], disc["v"] + 20 * way[1], k, t_bc, n, d_face)
+        along = (q - p) / np.linalg.norm(q - p)
+        along *= np.sign(along @ up) or 1.0  # the way that points up
     off = float(np.arccos(np.clip(along @ up, -1, 1)))
     if off > UP_TOL:
-        raise DoorError(f"the bar is {np.degrees(off):.0f} deg off upright: turned already?")
+        if not BAR_UPRIGHT:
+            raise DoorError(f"the bar is {np.degrees(off):.0f} deg off upright: turned already?")
+        log.warning("the bar found %.0f deg off upright: taken upright (BAR_UPRIGHT)",
+                    np.degrees(off))  # fmt: skip
+        along = np.asarray(up, float)
     return Look(p, along, s, (disc["u"], disc["v"], disc["r"]), float(np.degrees(view)))
 
 
@@ -1439,6 +1493,15 @@ def grasp(hw, cell: DoorCell, disc, along, p: Plan, speed: float, out: dict | No
     shift, z = start, fk_matrix(p.pre)[:3, 2]
     if p.how != "along its axis":
         log.warning("the knob's depth and side not touched (the way in is %s)", p.how)
+        _in(hw, p, disc + shift * x, speed)
+        return _close(hw, p, disc, shift, x, speed, out)
+    if not TOUCH:  # robot.yaml knob.touch false: the look's depth, moved DEPTH_OFFSET
+        disc = disc + DEPTH_OFFSET * z
+        log.info("no touch (knob.touch false): straight in, the disc %+.1f mm along the way in",
+                 1000 * DEPTH_OFFSET)  # fmt: skip
+        out["depth_by"], out["touch_mm"] = "look", round(1000 * DEPTH_OFFSET, 1)
+        p = plan(cell, disc + shift * x, along, whole=False)
+        _path(hw, [hw.joints(), p.pre], speed, "in front of the knob")
         _in(hw, p, disc + shift * x, speed)
         return _close(hw, p, disc, shift, x, speed, out)
     blocked: dict[float, float] = {}  # shift -> how deep an open finger met something

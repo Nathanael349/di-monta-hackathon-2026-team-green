@@ -64,6 +64,8 @@ POSES = {
 ICP_POSES = ("live1", "live2", "live3")  # the depth from each, merged
 ARUCO = {"dict": "DICT_4X4_50", "id": 0, "side": 0.05}  # side: the black square, m
 MARKER_DEPTH = 0.0  # m: the marker's face this far out of the knob's edge (paper on the edge: 0)
+KNOB_BELOW = 0.12  # m: the knob's axis this far below the marker's centre (15.12.: 120 mm)
+MARGIN = 0.25  # the paper's white margin round the black square, x its side (blacked out too)
 SEARCH_DIST = (0.30, 0.26, 0.22)  # m: the camera from the face, square to it: the first in
 # reach (the fingertips 15 cm, 11, 7 off it). Square at 35 cm is out of reach at 11.12.'s cabinet
 SEARCH_R = 0.20  # m: the knob within this of the marker
@@ -241,9 +243,11 @@ def placed(cell: DoorCell, n, at, disc: bool = False) -> np.ndarray:
     return t
 
 
-def masked(frame: dict, centre, side: float) -> dict:
+def masked(frame: dict, centre, side: float, n=None) -> dict:
     """The frame with the marker at ``centre`` (base frame, its white margin too) painted
-    black: no disc is found on it, seen in this frame or not (the fingers can hide part)."""
+    black: no disc is found on it, seen in this frame or not (the fingers can hide part).
+    ``n``: the face's normal: the paper's square (upright) only, so the knob's handle just
+    below it stays; without it a circle as wide as the marker."""
     import cv2
 
     t_bc = frame_flange(frame) @ flange_cam(frame)
@@ -251,8 +255,15 @@ def masked(frame: dict, centre, side: float) -> dict:
     if c[2] <= 0:
         return frame
     k = frame["intrinsics"]
-    uv = knob.project(centre, t_bc, k)
     img = np.ascontiguousarray(frame["color"]).copy()
+    if n is not None:
+        up = upright(n)
+        h, a = side * (0.5 + MARGIN), np.cross(up, n)
+        pts = [knob.project(np.asarray(centre) + h * (i * a + j * up), t_bc, k)
+               for i, j in ((-1, -1), (1, -1), (1, 1), (-1, 1))]  # fmt: skip
+        cv2.fillPoly(img, [np.round(pts).astype(np.int32)], (0, 0, 0))
+        return {**frame, "color": img}
+    uv = knob.project(centre, t_bc, k)
     cv2.circle(img, (int(round(uv[0])), int(round(uv[1]))), int(k["fx"] * side / c[2]) + 2,
                (0, 0, 0), -1)  # fmt: skip
     return {**frame, "color": img}
@@ -266,6 +277,7 @@ class Face:
     marks: list = field(default_factory=list)
     depth: float = MARKER_DEPTH
     fixed: tuple | None = None
+    below: float = 0.0  # the knob's axis this far below the markers' centre
 
     @classmethod
     def of(cls, cell: DoorCell) -> Face:
@@ -301,7 +313,12 @@ class Face:
         """The search's centre on the knob's edge plane: the marker's, or ICP's knob axis."""
         if self.fixed is not None:
             return np.asarray(self.fixed[1], float)
-        return np.mean([m.centre for m in self.marks], axis=0) - self.depth * self.n
+        return self.marker - self.depth * self.n - self.below * upright(self.n)
+
+    @property
+    def marker(self) -> np.ndarray:
+        """The markers' centre (on the paper)."""
+        return np.mean([m.centre for m in self.marks], axis=0)
 
 
 # ---------------------------------------------------------------- the steps
@@ -389,7 +406,8 @@ def search(hw, cell: DoorCell, face: Face, views, aruco: dict | None, speed: flo
             show.marker(frame, mk, f"wrist 3 {deg:+.0f}")
             if mk is not None:
                 face.add(mk)
-            seen = masked(frame, face.edge + face.depth * face.n, aruco["side"])
+            if knob.DETECTOR != "net":  # the net knows the cylinder; a black patch halves its peak
+                seen = masked(frame, face.marker, aruco["side"], face.n)
         plane = cell.moved(placed(cell, face.n, face.edge))
         guess = knob.nominal_disc(plane)
         got, why = knob.detect(seen, plane, guess, roi=SEARCH_R)
@@ -468,7 +486,7 @@ def run(hw, cell: DoorCell, *, poses: dict = POSES, order=("pose3", "pose2"),
         out["icp_cabinet"] = {k: round(v, 4) for k, v in dt.cabinet_shift(cell, t_icp).items()}
     else:
         name, mk = first_marker(hw, poses, order, aruco, fast, confirm, show)
-        face = Face(depth=depth)
+        face = Face(depth=depth, below=KNOB_BELOW)
         face.add(mk)
         out["marker_first"] = np.round(mk.centre, 4).tolist()
     out["pose"] = name
@@ -637,4 +655,8 @@ def tcp_path(joints) -> np.ndarray:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # `python -m` runs this file as __main__, a second copy: params sets robot.yaml's marker
+    # (ARUCO, MARKER_DEPTH) on team_solution.knob_workflow, so run that module's main
+    from team_solution import knob_workflow
+
+    sys.exit(knob_workflow.main())

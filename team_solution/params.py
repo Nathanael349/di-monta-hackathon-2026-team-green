@@ -55,6 +55,12 @@ def _depth(v):
     kw.MARKER_DEPTH = float(v) / 1000
 
 
+def _below(v):
+    from team_solution import knob_workflow as kw
+
+    kw.KNOB_BELOW = float(v) / 1000
+
+
 def _force(v):
     if not 20 <= float(v) <= 140:
         raise ValueError(f"a grip force of {v} N: the 2FG7 takes 20-140 (the server: <= 80)")
@@ -80,6 +86,8 @@ SETTERS = {
         "end_stop_torque_nm": _knob("TURN_TORQUE"),
         "turn_force_limit_n": _knob("TURN_FORCE"),
         "face_above_plate_mm": _knob("FACE_ABOVE_PLATE", lambda v: float(v) / 1000),
+        "touch": _knob("TOUCH", bool),
+        "depth_offset_mm": _knob("DEPTH_OFFSET", lambda v: float(v) / 1000),
     },
     "door": {"force_limit_n": _knob("FORCE_LIMIT")},
     "aruco": {
@@ -87,6 +95,7 @@ SETTERS = {
         "id": _aruco("id", int),
         "side_mm": _aruco("side", lambda v: float(v) / 1000),
         "depth_mm": _depth,
+        "knob_below_mm": _below,
     },
 }
 CLI_TYPES = {"scale": float, "open_deg": float, "bug_fixes": bool}

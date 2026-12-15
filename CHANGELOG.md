@@ -4,6 +4,11 @@ Newest first. One line per change that matters to a teammate or the jury.
 
 ## [Unreleased]
 
+- Knob workflow, 15.12. slot: `python -m team_solution.knob_workflow` now reads robot.yaml's
+  marker; the search centred on the knob (`aruco.knob_below_mm`); the ring model after the centre
+  detector (`vision/center_detector/ring.py`); no marker mask with the net; `knob.BAR_UPRIGHT`;
+  `knob.touch` / `knob.depth_offset_mm` (grip without touches); `PUSH_STOP` 20 N, `RETRIES` 10;
+  `config/workflow_native.rviz` for RViz without Docker.
 - `make capture-view`: the recorded captures (default 14.12.'s live1-3) and ICP's fit in RViz
   without MoveIt (`capture_view`, `config/capture.rviz`): the arm at one capture's joints, each
   capture's depth coloured, the fitted plane + normal, the knob area, the depth-only RANSAC plane

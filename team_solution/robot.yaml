@@ -23,21 +23,27 @@ gripper:                    # OnRobot 2FG7, fingers mounted inwards
   slip_mm: 1.0              # the gap this much under the grip's while pulling = slipping
 
 knob:
-  turn_max_deg: 15          # clockwise at most (14.12.: end stop at 11.5 with a deep grip)
+  turn_max_deg: 20          # clockwise at most (14.12.: end stop at 11.5 with a deep grip)
   turn_min_deg: 7           # less than this turned: "blocked?", stop
   ease_deg: 0               # back off the end stop. 11.12.: easing off let the latch catch again
   end_stop_torque_nm: 1.5   # the end stop: torque this far above the turn's trend
   turn_force_limit_n: 50    # force change that stops the turn
   face_above_plate_mm: 21   # GUESS, MEASURE: the key cylinder's face above the lock's plate,
                             # along the axis (calliper). The grip's depth comes from it
+  touch: false              # false: no touches before the grip (straight in on the look);
+                            # true: the open fingers to the plate, then the closed ones on the disc
+  depth_offset_mm: -12.0    # touch false: the knob's face this far along the way in from the look;
+                            # more negative = the grip shallower (15.12.: the touch found it 10.7 mm
+                            # nearer; -12: 1.3 mm back from that)
 
 door:
   force_limit_n: 70         # force change that stops the pull
 
-aruco:                      # the marker on the door's edge, below the knob (--aruco)
+aruco:                      # the marker on the door's edge, above the knob (--aruco)
   dict: DICT_4X4_50         # OpenCV's name
   id: 7                     # REAL 14.12. (the sim's is 0: run the sim with --params none)
-  side_mm: 93               # the BLACK square's side: MEASURE it with a ruler (14.12.: 93 used;
-                            # side_plane's depth check suggested 76). Off by x %, the marker's
-                            # distance is off by x %
+  side_mm: 93               # the BLACK square's side, measured with a ruler 15.12. (93 mm).
+                            # Off by x %, the marker's distance is off by x %
   depth_mm: 0               # the marker's face this far out of the knob's edge (flat paper: 0)
+  knob_below_mm: 120        # the knob's axis this far BELOW the marker's centre (15.12.: the
+                            # marker is above the knob); the search is centred there

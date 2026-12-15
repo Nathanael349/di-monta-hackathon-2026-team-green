@@ -25,7 +25,7 @@ def test_the_shipped_file_is_valid_and_sets_the_robots_marker(restore):
     assert cli == {"scale": 1.0, "open_deg": 90.0, "bug_fixes": True}
     assert kw.ARUCO == {"dict": "DICT_4X4_50", "id": 7, "side": 0.093}
     assert knob.GRIP_FORCE == 80 and knob.EASE == 0.0 and knob.READING_SET is None
-    assert np.isclose(knob.TURN, -np.radians(15)) and knob.TURN < 0  # clockwise
+    assert np.isclose(knob.TURN, -np.radians(20)) and knob.TURN < 0  # clockwise
 
 
 def test_values_reach_the_code(restore, tmp_path):

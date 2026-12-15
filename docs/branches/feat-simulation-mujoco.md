@@ -6,7 +6,7 @@ simulated cell (`http://localhost:8081`) and the robot (`http://localhost:8080`,
 In detail: `docs/mujoco.md` (cell, door task, knob task) and `docs/ros_docker.md` (MoveIt).
 History: `git log main..feat/simulation-mujoco`, `CHANGELOG.md` (Unreleased).
 
-Last updated: 2026-12-14 (the ArUco workflow); before that 2026-12-10, after the robot slot of 10.12. The knob task and the sim now follow
+Last updated: 2026-12-15 (the robot slot: knob found, gripped, unlocked, door to ~17°); before that 2026-12-14 (the ArUco workflow); before that 2026-12-10, after the robot slot of 10.12. The knob task and the sim now follow
 that slot's measurements (`data(1).zip` → `data/session_20261210/`: `SESSION_SUMMARY.md`,
 `KNOB_GRASP.md`). The user merges to main through GitLab MRs.
 
@@ -126,6 +126,32 @@ RViz (`plan.rviz`) shows three things:
 `make mujoco-knob` has no ROS, so it can't feed RViz.
 
 ## The knob task: state and decisions
+
+- **15.12. slot (hardware PC, no Docker for our user):** `--aruco --scale 0.5` found the knob
+  (2 looks within 1.2-1.4 mm), gripped it at once (23.4 mm, no touches), turned it to the end stop
+  (-10.9 deg) and opened the door to ~17 deg, where `PUSH_STOP` (then 8 N) stopped it 4 times on
+  ~10 N. Changes (all in `robot.yaml` where they can be):
+  - `python -m team_solution.knob_workflow` ran `main()` in a second copy of the module, so
+    robot.yaml's marker (id, size) never reached it: the `__main__` block now calls the imported
+    module's `main()`.
+  - Marker id 7, 93 mm (ruler), now 12 cm **above** the keyhole: `aruco.knob_below_mm: 120`
+    centres the square look and the search on the knob, not the marker (before, the knob was off
+    the image at most wrist turns).
+  - The net doesn't get the marker blacked out (the black patch halved its peak, 0.75 -> 0.36);
+    for OpenCV only the paper's square is blacked out (the old circle hid the handle).
+  - The ring model (`vision/center_detector/ring.py`, `ring_model.pt` from `feat/center-detector`)
+    refines the centre detector's point (it logs the distance by its size: 0.270-0.296 m, the
+    user's 27 cm; the size isn't used, it read 17 % large on a 10.12. test frame). It needs
+    torch; without it, a warning and the centre only.
+  - `turn_max_deg` 15 -> 20 (the user).
+  - `knob.BAR_UPRIGHT`: the black swing handle on the black edge fools `find_bar` (31-75 deg):
+    taken upright with a warning instead of an error. So "turned already?" is no longer checked.
+  - `knob.touch: false` + `knob.depth_offset_mm: -12`: straight in on the look, no touches (the
+    closed-finger touch had found the face 10.7 mm nearer than the look).
+  - `PUSH_STOP` 8 -> 20 N, `RETRIES` 3 -> 10: not yet run.
+  - RViz without Docker: native ROS Humble, `ros2_ws` built with colcon, the node with the venv on
+    `PYTHONPATH`, `config/workflow_native.rviz` (fixed frame `base`, no robot model: no
+    `ur_description` on the PC, and another machine's `/robot_description` is on domain 0).
 
 - **The detector on the robot is Rahul's centre detector** (14.12., `knob_net`; OpenCV's circle
   stays for the sim and as `--detector opencv`). Its heatmap peak is the key cylinder's face; the
