@@ -643,6 +643,9 @@ make latch-sim LATCH_ARGS="--aruco"              # ... from the knob's marker
 make latch-sim LATCH_ARGS="--headless --rate 3 --aruco"
 make latch-sim-rviz                              # the window + RViz (knob_workflow --latch)
 make latch-sim-rviz LATCH_SIM_ARGS="--rate 2" LATCH_ARGS="--aruco"
+make latch-sim LATCH_ARGS="--no-team-parts"      # without the module etc.
+make latch-sim LATCH_ARGS="--arm-tools fork nut_runner"  # the tools on the flange (looks)
+make latch-sim LATCH_ARGS="--no-jobs"            # stop square to the door (no nut, no module)
 python -m team_solution.latch_workflow --url http://localhost:8082 --latch-only   # steps 2-3
 ```
 

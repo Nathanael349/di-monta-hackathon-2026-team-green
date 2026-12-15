@@ -29,6 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import mujoco
 import numpy as np
 
+from mujoco_cell import team_parts as tp
 from mujoco_cell import world as w
 from team_solution.geometry import fk
 from team_solution.hw_client import HardwareError
@@ -79,6 +80,8 @@ class MujocoHardware(SimHardware):
         self.latch = w.Latch(model)
         # the latch on the table (--base-latch), if built
         self.base_latch = w.BaseLatch(model) if w.has(model, "body", "latch_block") else None
+        # the team's tools and the module (build's team_parts): the nut and module jobs' rules
+        self.tools = tp.TeamTools(model) if w.has(model, "body", "screw_remover") else None
         self.rate = 1.0  # simulated seconds per real second (tests run faster)
         self.vacuum = False
         self.depth_noise = depth_noise  # m at 1 m, growing with the distance squared (D455-like)
@@ -209,6 +212,8 @@ class MujocoHardware(SimHardware):
             }
             if self.base_latch is not None:
                 out["base_latch"] = self.base_latch.state(d)
+            if self.tools is not None:
+                out["tools"] = self.tools.state(d)
             return out
 
     def gripper(self, *a, **k) -> dict:
@@ -220,6 +225,10 @@ class MujocoHardware(SimHardware):
             return r
         with self.lock:
             got = self._between_fingers()  # the bar's width and offset (mm), or None
+            knob = got is not None
+            stem = None
+            if got is None and self.tools is not None:  # the screw remover's stem
+                got = stem = self.tools.between_fingers(self.data, self.data.site("tcp"))
             bar, off = got if got else (None, 0.0)
             # the fingers move together: off-centre, the near one meets the bar first and both
             # stop, the gap the bar's width + twice the offset (REAL 10.12.: off-centre, 53.2 mm
@@ -234,7 +243,9 @@ class MujocoHardware(SimHardware):
             if self.gripper_holding and not centred:  # pressed by one finger, not held
                 x = self.data.site("tcp").xmat.reshape(3, 3)[:, 0]
                 self.squeeze = np.sign(off) * abs(self.gripper_force_n) * x  # towards the bar
-            self._weld(self.gripper_holding and centred)
+            self._weld(self.gripper_holding and centred and knob)
+            if self.tools is not None:
+                self.tools.grip(self.data, bool(self.gripper_holding and stem is not None))
         return r
 
     def _between_fingers(self) -> tuple[float, float] | None:
@@ -383,6 +394,8 @@ class MujocoHardware(SimHardware):
                         self.latch.step(d)
                         if self.base_latch is not None:
                             self.base_latch.step(d)
+                        if self.tools is not None:
+                            self.tools.step(d, m.opt.timestep)
                         self._slip()
                     if not self.twofg:
                         w.suction(m, d, self.vacuum)

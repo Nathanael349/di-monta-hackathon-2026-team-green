@@ -1,4 +1,4 @@
-# What to change at the robot without touching code. Read by the knob workflow (make
+# What to change at the robot without touching code. Read by the knob and latch workflows (make
 # knob-workflow, the RViz node) at the start of each run, unless the server is one of our sims;
 # every value used is logged ("params: ..."). Command-line options still win (--scale,
 # --open-deg, --marker-id).
@@ -9,7 +9,7 @@
 
 run:
   speed_scale: 1.0          # 0.1 -> 0.5 -> 1 for a new motion (CLAUDE.md); --scale overrides
-  open_deg: 90              # pull the door this far
+  open_deg: 90              # pull the door this far (the latch workflow has its own)
   bug_fixes: true           # --bug-fixes: needed with ease_deg 0 (the end stop's ~44 N strain)
 
 gripper:                    # OnRobot 2FG7, fingers mounted inwards

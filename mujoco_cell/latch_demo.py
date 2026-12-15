@@ -17,6 +17,15 @@ face from it, the TCP square to that face.
                                                           latch is fitted to), the task not told
                                                           (ICP or the marker finds it); the latch
                                                           stays on the table
+    python -m mujoco_cell.latch_demo --no-team-parts      without the team cell model's parts
+                                                          (the sensor module etc. on the door's
+                                                          inner side, the quick changer)
+    python -m mujoco_cell.latch_demo --arm-tools fork nut_runner
+                                                          the team's other tools on the flange
+                                                          (looks only, no contacts). Off by
+                                                          default: the fork's ring hides the
+                                                          knob from the D455, and neither is
+                                                          on the arm for the door
 
 Any other option goes to ``team_solution.latch_workflow`` (``--confirm``, ``--scale``, ...).
 """
@@ -27,6 +36,7 @@ import argparse
 import logging
 import threading
 
+from mujoco_cell import team_parts as tp
 from mujoco_cell import world as w
 from mujoco_cell.server import MujocoHardware, knob_cell, serve
 from team_solution import latch_workflow
@@ -44,10 +54,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--cabinet", nargs=3, type=float, metavar=("DX", "DY", "YAW"),
                     default=list(w.BASE_LATCH_CABINET),
                     help="the cabinet from the CAD (m, m, deg), the task not told")  # fmt: skip
+    ap.add_argument("--no-team-parts", action="store_true",
+                    help="no sensor module etc. on the door, no quick changer")  # fmt: skip
+    ap.add_argument("--arm-tools", nargs="*", default=[], choices=tp.ARM_TOOLS, metavar="TOOL",
+                    help=f"on the flange, looks only: {' '.join(tp.ARM_TOOLS)} (they hide the knob "
+                    "from the camera)")  # fmt: skip
     args, rest = ap.parse_known_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     model, data = w.build(**knob_cell([]), aruco={}, base_latch=True,
-                          cabinet=w.cabinet_offset(*args.cabinet))  # fmt: skip
+                          cabinet=w.cabinet_offset(*args.cabinet),
+                          team_parts=not args.no_team_parts, arm_tools=args.arm_tools)  # fmt: skip
     hw = MujocoHardware(model, data)
     hw.rate = args.rate
     server = serve(hw, args.port)

@@ -14,7 +14,10 @@ latch_workflow: the knob workflow, then the latch on the robot's table. In the s
    the door's normal is the horizontal part of the marker's, and the door's face is
    ``LATCH_BACK`` behind the marker's centre.
 3. **The TCP square to that face**: its z into it, ``ALIGN_GAP`` off it, ``ALIGN_UP`` above the
-   marker (the first pose in reach). Next steps: to come.
+   marker (the first pose in reach).
+4. **The nut and the module** (``module_jobs``; ``--no-jobs``: not): the door's pose from the
+   face's plane and ICP's hinge; the nut off with the screw remover, the module off with the
+   fork and laid on the bench.
 
     python -m team_solution.latch_workflow --url http://localhost:8082 --aruco
     make latch-sim                      the cell with the latch, and this against it
@@ -34,7 +37,7 @@ from pathlib import Path
 import numpy as np
 
 from team_solution import door as dt
-from team_solution import knob
+from team_solution import knob, module_jobs, params
 from team_solution import knob_workflow as kw
 from team_solution.cabinet import flange_cam, frame_flange
 from team_solution.door import CELL_FILE, HOME, DoorCell, DoorError
@@ -325,8 +328,9 @@ def align(hw, p, inward, speed: float, confirm) -> tuple[list[float], np.ndarray
 
 def run(hw, cell: DoorCell, *, latch_only: bool = False, open_deg: float = OPEN_DEG,
         back_deg: float = BACK_DEG, scale: float = 1.0, confirm=None, feel: bool = True,
-        show: kw.Show | None = None, **knob_args) -> dict:  # fmt: skip
-    """The whole workflow (the module's doc). ``knob_args``: ``knob_workflow.run``'s."""
+        show: kw.Show | None = None, jobs: bool = True, **knob_args) -> dict:  # fmt: skip
+    """The whole workflow (the module's doc). ``knob_args``: ``knob_workflow.run``'s. ``jobs``:
+    then the nut and the module (``module_jobs``) from the door's pose."""
     show = show or kw.Show()
     ask = confirm or (lambda step: None)
 
@@ -366,7 +370,11 @@ def run(hw, cell: DoorCell, *, latch_only: bool = False, open_deg: float = OPEN_
     if truth is not None:
         out["truth"] = truth
         log.info("the door (sim only, true): %s", truth)
-    step("square to the door's inner face: next steps to come")
+    if not jobs:
+        step("square to the door's inner face (--no-jobs: the nut and the module left)")
+        return out
+    out["jobs"] = module_jobs.run(hw, cell, out.get("knob", {}).get("cabinet"), p, inward,
+                                  fast, knob.SLOW * scale, step)  # fmt: skip
     return out
 
 
@@ -382,6 +390,8 @@ def parser() -> argparse.ArgumentParser:
                     help="open to --open-deg, not till the force feels the latch pass")  # fmt: skip
     ap.add_argument("--latch-only", action="store_true",
                     help="the door on the latch already: the marker, the alignment")  # fmt: skip
+    ap.add_argument("--no-jobs", action="store_true",
+                    help="stop square to the door's face: not the nut and the module")  # fmt: skip
     ap.add_argument("--latch-marker-id", type=int, default=LATCH_ARUCO["id"])
     ap.add_argument("--latch-marker-side", type=float, default=LATCH_ARUCO["side"],
                     help="the latch marker's black square, m")  # fmt: skip
@@ -389,7 +399,7 @@ def parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None, show: kw.Show | None = None) -> int:
-    args = parser().parse_args(argv)
+    args = params.parse(parser, argv, keep=("scale", "bug_fixes"))  # its own open_deg
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     LATCH_ARUCO.update(id=args.latch_marker_id, side=args.latch_marker_side)
     if args.marker_pdf:
@@ -404,7 +414,7 @@ def main(argv: list[str] | None = None, show: kw.Show | None = None) -> int:
     try:
         open_deg = 103.0 if args.no_feel and args.open_deg == OPEN_DEG else args.open_deg
         out = run(hw, cell, latch_only=args.latch_only, open_deg=open_deg, feel=not args.no_feel,
-                  back_deg=args.back_deg, scale=args.scale,
+                  back_deg=args.back_deg, scale=args.scale, jobs=not args.no_jobs,
                   confirm=term.ask if term else None, show=show,
                   poses=kw.load_poses(args.poses), order=args.order,
                   aruco=aruco if args.aruco else None, icp_poses=args.icp_poses,

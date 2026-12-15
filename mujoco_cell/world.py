@@ -241,7 +241,8 @@ def cabinet_offset(dx: float = 0.0, dy: float = 0.0, yaw_deg: float = 0.0,
 def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers=(),
           cabinet: np.ndarray | None = None, lock: str = "rocker", gripper: str = "ecbpi",
           knob_shift=(0.0, 0.0), knob_file=None, hinge_shift=(0.0, 0.0),
-          aruco: dict | None = None, base_latch: bool = False):  # fmt: skip
+          aruco: dict | None = None, base_latch: bool = False, team_parts: bool = False,
+          arm_tools=()):  # fmt: skip
     """
     Compiled ``(model, data)`` with the arm at home and the door at ``door_deg``.
     ``markers``: world points to show as small red spheres (checks, debugging).
@@ -255,6 +256,10 @@ def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers
     ``aruco``: an ArUco marker on the door's lock-side edge, below the knob (``ARUCO``'s keys):
     what ``team_solution.knob_workflow`` finds the knob's side face by. ``base_latch``: the
     latch on the robot's table that catches the door at ``BASE_LATCH_DOOR_DEG`` (``BaseLatch``).
+    ``team_parts``: the team's cell model's parts (``team_parts``): the sensor module, its tube
+    and holder, the ledges, the stud and nut on the door's inner side; the quick changer under
+    the 2FG7; the screw remover and a spare fork waiting on the robot's table. ``arm_tools``:
+    ("fork", "nut_runner") on the flange, to look at only.
     """
     if lock not in ("rocker", "thandle") or gripper not in ("ecbpi", "2fg7"):
         raise ValueError(f"lock {lock!r}, gripper {gripper!r}")
@@ -292,7 +297,11 @@ def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers
     if cabinet is not None:
         r_machine = cabinet[:3, :3] @ r_machine
         p_machine = cabinet[:3, :3] @ p_machine + cabinet[:3, 3]
-    cad(world, "machine", "02-010_machine_body", r_machine, p_machine, WALL)
+    machine = cad(world, "machine", "02-010_machine_body", r_machine, p_machine, WALL)
+    if team_parts:  # the module (free) is inside its hull while the door is shut
+        from mujoco_cell import team_parts as tp
+
+        machine.contype, machine.conaffinity = tp.MACHINE_BITS
 
     # door: hinged at its outer edge, opens towards the robot (0 = shut)
     hs = np.array([hinge_shift[0], 0.0, hinge_shift[1]], float)  # door frame
@@ -319,6 +328,11 @@ def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers
         _thandle(door, np.asarray(knob_shift, float), knob_size(knob_file), hs)
     if aruco is not None:
         _aruco(spec, door, {**ARUCO, **aruco}, hs)
+    if team_parts:
+        from mujoco_cell import team_parts as tp
+
+        tp.door_inner(spec, door, hs)
+        tp.table_tools(spec)
     spec.add_exclude(bodyname1="world", bodyname2="knob")
     if base_latch:
         _base_latch(spec, world)
@@ -340,11 +354,21 @@ def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers
                        mass=0.02)  # fmt: skip
         tool0.add_site(name="tcp", pos=[0, 0, TCP_Z], size=[0.004, 0, 0], rgba=[1, 0, 0, 1])
     else:
-        _twofg(tool0)
+        if team_parts:
+            from mujoco_cell import team_parts as tp
+
+            _twofg(tool0, start=tp.changer(tool0))
+        else:
+            _twofg(tool0)
         # the fingers hold the knob: welded to it while they grip (server: MujocoHardware)
         spec.add_equality(name="grip", type=eq.mjEQ_WELD, name1="tool0", name2="knob",
                           objtype=mujoco.mjtObj.mjOBJ_BODY, active=False,
                           solref=[0.005, 1.0])  # fmt: skip
+
+    if arm_tools:
+        from mujoco_cell import team_parts as tp
+
+        tp.arm_tools(spec, tool0, tuple(arm_tools))
 
     # D455: placed by the hand-eye calibration, with the colour stream's intrinsics
     t = hand_eye() if t_flange_cam is None else np.asarray(t_flange_cam, float)
@@ -374,6 +398,10 @@ def build(door_deg: float = 0.0, t_flange_cam: np.ndarray | None = None, markers
     data = mujoco.MjData(model)
     data.qpos[arm_qpos_index(model)] = HOME
     data.qpos[model.joint("door").qposadr[0]] = np.radians(door_deg)
+    if team_parts:
+        from mujoco_cell import team_parts as tp
+
+        tp.place_module(model, data)
     mujoco.mj_forward(model, data)
     return model, data
 
@@ -600,12 +628,14 @@ class BaseLatch:
         }
 
 
-def _twofg(tool0) -> None:
-    """The 2FG7 on the flange (``TWOFG_*``): its body and two fingers, which ``set_fingers``
-    moves; the site "tcp" between the finger pads."""
+def _twofg(tool0, start: float = 0.0) -> None:
+    """The 2FG7 on the flange (``TWOFG_*``): its body (from ``start``, m from the flange: what's
+    under it, the quick changer) and two fingers, which ``set_fingers`` moves; the site "tcp"
+    between the finger pads."""
     box = mujoco.mjtGeom.mjGEOM_BOX
     bx, by, bz = TWOFG_BODY
-    tool0.add_geom(name="twofg_body", type=box, size=[bx / 2, by / 2, bz / 2], pos=[0, 0, bz / 2],
+    tool0.add_geom(name="twofg_body", type=box, size=[bx / 2, by / 2, (bz - start) / 2],
+                   pos=[0, 0, (bz + start) / 2],
                    rgba=[0.25, 0.27, 0.3, 1], mass=TWOFG_MASS)  # fmt: skip
     fx, fy, fz = TWOFG_FINGER
     for name, side in (("finger_a", 1), ("finger_b", -1)):

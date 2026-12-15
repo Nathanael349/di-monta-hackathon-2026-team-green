@@ -7,8 +7,8 @@ Newest first. One line per change that matters to a teammate or the jury.
 - `team_solution/robot.yaml`: what to change at the robot without code (gripper open gap,
   forces, reading offset; the knob's turn, ease, end stop, face above the plate; the force
   limit; the ArUco marker: robot's id 7, 93 mm; speed scale, open angle, `--bug-fixes` on).
-  Read by knob_workflow (and the RViz node) unless the server is one of our
-  sims; logged at the start; typos stop the run. `--params FILE|none`, `--no-bug-fixes`.
+  Read by knob_workflow and latch_workflow (and the RViz node) unless the server is one
+  of our sims; logged at the start; typos stop the run. `--params FILE|none`, `--no-bug-fixes`.
 - Knob: held at its end stop, not eased off (`knob.EASE` 0: 11.12. easing off let the latch
   catch again; every 14.12. run that opened held it), and gripped with 80 N (`GRIP_FORCE`, the
   server's most: 80 held to 44 deg on 14.12., 40 slipped on 10.12.). Held at the end stop, the
@@ -20,6 +20,14 @@ Newest first. One line per change that matters to a teammate or the jury.
   since 14.12., 33.9 on the sim's); knob.yaml has the real open gap (`gripper_open_gap_mm` 37.1)
   instead of the offset. The grip is judged by the width (`knob.HELD_MM` 18), not
   `grip_detected` (False while it held the bar).
+- Latch sim: the nut and module jobs after the latch (`team_solution/module_jobs.py`, ported
+  from the team cell model's `sim_run.py`). The door's pose comes from ICP's hinge and the latch
+  marker's plane (sim: angle within 0.3 deg, nut seat within 1.4 mm). Nut: the screw remover from
+  the table, 8 turns, tool put back. Module: the fork clipped on from its stand, hooks into the
+  hole, bottom swung out 22.5 deg, lifted off, laid on the bench (6 mm from its spot), fork back.
+  The grips, the clip and the thread are ideal sim rules (`team_parts.TeamTools`); the module is
+  now its own 7.5 kg body on the door. `--no-jobs` stops at the door's face. Geometry shared in
+  `team_solution/door_module.py`.
 - `--bug-fixes` (knob, knob_workflow, latch_workflow; off by default): 14.12.'s two door bugs.
   The force's baseline is taken again once the door moves (not with the knob held at its end
   stop: ~44 N off on the robot, which moved the hinge fit 31 mm), and each chunk of the arc
@@ -34,6 +42,14 @@ Newest first. One line per change that matters to a teammate or the jury.
   no plate met, or the grip after the plate not on the bar. Sim: the same depth as the closed
   touch within 0.4 mm, the knob pressed in 0.01 mm (0.23 before); the workflow (`--aruco`) to
   90 deg.
+- Latch sim: the team cell model's parts (`team_green_mujoco_sim`, 14.12.) in
+  `mujoco_cell/team_parts.py`. On the door's inner side: the sensor module (the scan, leaning
+  4 deg), its tube, holder and knuckles, the ledges, the stud and nut, the lock's cam. On the
+  arm: the quick changer under the 2FG7. On the robot's table: the printed screw remover (the
+  tool that takes the nut off) and a spare fork, as free bodies. All on by default in `make latch-sim`
+  (`--no-team-parts` turns them off); the workflow still runs to the end. The fork and the nut
+  runner only with `--arm-tools fork nut_runner`, as looks: the fork's ring hides the knob from
+  the D455.
 - IK (`geometry.ik`) 6.6x faster: its Jacobian is exact, from one FK pass (`_chain`), not
   finite differences (7 FKs a step). The same solutions (within 4e-6 rad on 1500 poses). The
   knob workflow's stop before the way onto the knob: 40 s -> 5 s; the door's chunk past the
