@@ -1,0 +1,43 @@
+# What to change at the robot without touching code. Read by the knob workflow (make
+# knob-workflow, the RViz node) at the start of each run, unless the server is one of our sims;
+# every value used is logged ("params: ..."). Command-line options still win (--scale,
+# --open-deg, --marker-id).
+# Another file: --params FILE. None (the code's own values): --params none.
+# Units are in the names. Unknown keys are an error (a typo stops the run before it moves).
+#
+# The knob's own sizes (bar, disc, fingertips) are in knob.yaml.
+
+run:
+  speed_scale: 1.0          # 0.1 -> 0.5 -> 1 for a new motion (CLAUDE.md); --scale overrides
+  open_deg: 90              # pull the door this far
+  bug_fixes: true           # --bug-fixes: needed with ease_deg 0 (the end stop's ~44 N strain)
+
+gripper:                    # OnRobot 2FG7, fingers mounted inwards
+  open_gap_mm: 37.1         # REAL: the gap between the fingers, fully open
+  reading_offset_mm: auto   # the server's width_mm - the real gap. auto: from the server's
+                            # range (robot since 14.12.: 0-37 -> 0; sim 33-71 -> 33.9). Or a number
+  grip_force_n: 80          # closing on the bar. The server refuses above its force_max (80)
+  regrip_force_n: 80        # squeezed again when the bar slips
+  held_min_mm: 18           # holding = the real gap at least this (the bar is 21.8; on nothing: 0)
+  grip_tolerance_mm: 1.5    # the gap may read this much under/over the bar's before it re-centres
+  slip_mm: 1.0              # the gap this much under the grip's while pulling = slipping
+
+knob:
+  turn_max_deg: 15          # clockwise at most (14.12.: end stop at 11.5 with a deep grip)
+  turn_min_deg: 7           # less than this turned: "blocked?", stop
+  ease_deg: 0               # back off the end stop. 11.12.: easing off let the latch catch again
+  end_stop_torque_nm: 1.5   # the end stop: torque this far above the turn's trend
+  turn_force_limit_n: 50    # force change that stops the turn
+  face_above_plate_mm: 21   # GUESS, MEASURE: the key cylinder's face above the lock's plate,
+                            # along the axis (calliper). The grip's depth comes from it
+
+door:
+  force_limit_n: 70         # force change that stops the pull
+
+aruco:                      # the marker on the door's edge, below the knob (--aruco)
+  dict: DICT_4X4_50         # OpenCV's name
+  id: 7                     # REAL 14.12. (the sim's is 0: run the sim with --params none)
+  side_mm: 93               # the BLACK square's side: MEASURE it with a ruler (14.12.: 93 used;
+                            # side_plane's depth check suggested 76). Off by x %, the marker's
+                            # distance is off by x %
+  depth_mm: 0               # the marker's face this far out of the knob's edge (flat paper: 0)

@@ -50,6 +50,7 @@ Open the cabinet's door. There are two ways, both in the branch:
 | `team_solution/cabinet.py`, `locate.py`, `intake.py`, `sweep.py` | ICP localisation, `make locate` (`--planar`, `--intake`), `make collect` / `sweep` |
 | `team_solution/scene.py`, `viz.py` | collision scene for MoveIt; Rerun 3D view (`--viz web`) |
 | `ros2_ws/src/team_green_ros/` | MoveIt in Docker: `moveit_planner.py` (scene, tool, extras, ceiling 1.58 m), `door_task.py`, `knob_task.py` (+ RViz topics), `config/plan.rviz` |
+| `team_solution/robot.yaml`, `team_solution/params.py` | the values to change at the robot (gripper, turn, forces, ArUco, run defaults), read by the workflows unless the server is a sim (`/api/info` backend); `--params FILE\|none` |
 | `team_solution/side_plane.py` | `make side-plane`: the knob's side face as a plane + a rough knob (search round the ArUco, else ICP's knob; size gate); RViz node `team_green_ros/plane_view.py`, `config/plane.rviz` (`make side-plane-view`) |
 | `tests/test_mujoco_cell.py`, `tests/test_solution.py` | the cell, both tasks end to end, the detector on synthetic images and on the robot's real frames (`tests/data/knob_real/`) |
 

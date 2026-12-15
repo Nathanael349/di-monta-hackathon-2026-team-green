@@ -115,6 +115,7 @@ OPEN_MM = _SIZE["gripper_open_gap"] * 1000  # REAL: the fingers' gap, open (37.1
 # mm); 33.9 on the old one, as in the sim (33-71: its range set for fingers outwards).
 # ``reading_from`` sets it from the server's range
 READING_MM = 0.0
+READING_SET: float | None = None  # robot.yaml's gripper.reading_offset_mm: fixed (None: auto)
 # REAL 14.12.: the 2FG7's grip_detected said False while it held the bar. Held: the real gap
 # this wide at least (the bar 21.8 mm; closed on nothing: 0)
 HELD_MM = 18.0
@@ -308,6 +309,9 @@ def reading_from(hw) -> float:
     """``READING_MM`` from the server's gripper (its external range's widest: the open gap
     reads as that), set and returned."""
     global READING_MM
+    if READING_SET is not None:
+        READING_MM = float(READING_SET)
+        return READING_MM
     top = (hw.gripper_state().get("external_range_mm") or [0.0, OPEN_MM])[1]
     READING_MM = round(max(0.0, float(top) - OPEN_MM), 1)
     return READING_MM

@@ -36,7 +36,7 @@ from pathlib import Path
 
 import numpy as np
 
-from team_solution import cabinet, knob
+from team_solution import cabinet, knob, params
 from team_solution import door as dt
 from team_solution.cabinet import flange_cam, frame_flange
 from team_solution.door import CELL_FILE, HOME, DoorCell, DoorError, _check
@@ -537,6 +537,11 @@ def parser() -> argparse.ArgumentParser:
                     help="m: the marker's face out of the knob's edge")  # fmt: skip
     ap.add_argument("--drift", metavar="FILE", help="knob.py's --drift")
     ap.add_argument("--bug-fixes", action="store_true", help=knob.BUG_FIXES_HELP)
+    ap.add_argument("--no-bug-fixes", dest="bug_fixes", action="store_false",
+                    help="without them (robot.yaml's run.bug_fixes turns them on)")  # fmt: skip
+    ap.add_argument("--params", metavar="FILE",
+                    help="the values to change at the robot (default team_solution/robot.yaml, "
+                    "not on a sim); none: the code's own")  # fmt: skip
     ap.add_argument("--detector", default="auto", choices=("auto", "net", "opencv"),
                     help="the key cylinder in the image: auto = the centre detector on the "
                          "robot, OpenCV's circle in the sim")  # fmt: skip
@@ -587,7 +592,7 @@ def load_poses(path: Path | None) -> dict:
 
 
 def main(argv: list[str] | None = None, show: Show | None = None) -> int:
-    args = parser().parse_args(argv)
+    args = params.parse(parser, argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     aruco = {"dict": args.marker_dict, "id": args.marker_id, "side": args.marker_side}
     if args.marker_pdf:

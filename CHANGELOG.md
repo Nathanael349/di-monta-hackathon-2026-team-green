@@ -4,6 +4,11 @@ Newest first. One line per change that matters to a teammate or the jury.
 
 ## [Unreleased]
 
+- `team_solution/robot.yaml`: what to change at the robot without code (gripper open gap,
+  forces, reading offset; the knob's turn, ease, end stop, face above the plate; the force
+  limit; the ArUco marker: robot's id 7, 93 mm; speed scale, open angle, `--bug-fixes` on).
+  Read by knob_workflow (and the RViz node) unless the server is one of our
+  sims; logged at the start; typos stop the run. `--params FILE|none`, `--no-bug-fixes`.
 - Knob: held at its end stop, not eased off (`knob.EASE` 0: 11.12. easing off let the latch
   catch again; every 14.12. run that opened held it), and gripped with 80 N (`GRIP_FORCE`, the
   server's most: 80 held to 44 deg on 14.12., 40 slipped on 10.12.). Held at the end stop, the
