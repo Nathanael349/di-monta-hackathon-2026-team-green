@@ -4,6 +4,12 @@ Newest first. One line per change that matters to a teammate or the jury.
 
 ## [Unreleased]
 
+- `make capture-view`: the recorded captures (default 14.12.'s live1-3) and ICP's fit in RViz
+  without MoveIt (`capture_view`, `config/capture.rviz`): the arm at one capture's joints, each
+  capture's depth coloured, the fitted plane + normal, the knob area, the depth-only RANSAC plane
+  (cyan) with per-pixel normals. ICP's plane vs the marker (side 76 mm): 1.5 deg, 7 mm.
+- `docs/demo.md`: what to run on demo day (capture view, latch sim, the knob in the sim and on
+  the robot, the flags to try, robot.yaml's values).
 - `team_solution/robot.yaml`: what to change at the robot without code (gripper open gap,
   forces, reading offset; the knob's turn, ease, end stop, face above the plate; the force
   limit; the ArUco marker: robot's id 7, 93 mm; speed scale, open angle, `--bug-fixes` on).

@@ -26,6 +26,7 @@ setup(
             f"d455_view = {PKG}.d455_view:main",
             f"knob_workflow = {PKG}.knob_workflow:main",
             f"plane_view = {PKG}.plane_view:main",
+            f"capture_view = {PKG}.capture_view:main",
         ]
     },
 )

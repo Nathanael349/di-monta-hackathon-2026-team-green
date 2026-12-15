@@ -1,0 +1,167 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Grid
+      Enabled: true
+      Cell Size: 0.25
+      Plane Cell Count: 16
+    - Class: rviz_default_plugins/RobotModel
+      Name: Robot (at the capture's joints)
+      Enabled: true
+      Description Source: Topic
+      Description Topic:
+        Value: /robot_description
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Alpha: 0.8
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Depth live1 (coloured)
+      Enabled: true
+      Topic:
+        Value: /capture/cloud1
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Color Transformer: RGB8
+      Style: Points
+      Size (Pixels): 3
+      Decay Time: 0
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Depth live2 (coloured)
+      Enabled: true
+      Topic:
+        Value: /capture/cloud2
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Color Transformer: RGB8
+      Style: Points
+      Size (Pixels): 3
+      Decay Time: 0
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Depth live3 (coloured)
+      Enabled: true
+      Topic:
+        Value: /capture/cloud3
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Color Transformer: RGB8
+      Style: Points
+      Size (Pixels): 3
+      Decay Time: 0
+    - Class: rviz_default_plugins/PointCloud2
+      Name: ICP fit live1 (yellow)
+      Enabled: false
+      Topic:
+        Value: /fit/cloud1
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Color Transformer: RGB8
+      Style: Points
+      Size (Pixels): 2
+      Decay Time: 0
+    - Class: rviz_default_plugins/PointCloud2
+      Name: ICP fit live2 (orange)
+      Enabled: false
+      Topic:
+        Value: /fit/cloud2
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Color Transformer: RGB8
+      Style: Points
+      Size (Pixels): 2
+      Decay Time: 0
+    - Class: rviz_default_plugins/PointCloud2
+      Name: ICP fit live3 (red)
+      Enabled: false
+      Topic:
+        Value: /fit/cloud3
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Color Transformer: RGB8
+      Style: Points
+      Size (Pixels): 2
+      Decay Time: 0
+    - Class: rviz_default_plugins/PointCloud2
+      Name: ICP fit merged (green)
+      Enabled: true
+      Topic:
+        Value: /fit/merged
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Color Transformer: RGB8
+      Style: Points
+      Size (Pixels): 2
+      Decay Time: 0
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Planes + normals (ICP green, depth cyan), knobs, cameras
+      Enabled: true
+      Topic:
+        Value: /fit/markers
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Namespaces:
+        plane/live1: false
+        plane/live2: false
+        plane/live3: false
+        knob/live1: false
+        knob/live2: false
+        knob/live3: false
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Labels
+      Enabled: false
+      Topic:
+        Value: /fit/labels
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Namespaces: {}
+  Global Options:
+    Fixed Frame: base
+    Frame Rate: 30
+  Tools:
+    - Class: rviz_default_plugins/Interact
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Select
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Name: Current View
+      Target Frame: <Fixed Frame>
+      Value: Orbit (rviz)
+      Distance: 2.2
+      Focal Point:
+        X: -0.45
+        Y: -1.1
+        Z: 0.5
+      Focal Shape Fixed Size: true
+      Focal Shape Size: 0.02
+      Invert Z Axis: false
+      Near Clip Distance: 0.01
+      Pitch: 0.35
+      Yaw: 0.9
+    Saved: ~
+Window Geometry:
+  Width: 1400
+  Height: 900

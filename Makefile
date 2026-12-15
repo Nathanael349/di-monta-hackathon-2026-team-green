@@ -7,7 +7,7 @@ URL  ?= http://localhost:8080
 .PHONY: install-sim mujoco-model mujoco mujoco-headless mujoco-door ros-mujoco door door-cell door-plan
 .PHONY: door-moveit locate install-viz sweep collect collect-moving capture
 .PHONY: mujoco-knob mujoco-knob-cell knob knob-drift knob-moveit knob-plan knob-sweep
-.PHONY: icp-check icp-view d455-view knob-workflow latch-sim latch-sim-rviz side-plane side-plane-view
+.PHONY: icp-check icp-view capture-view d455-view knob-workflow latch-sim latch-sim-rviz side-plane side-plane-view
 
 # make door: DOOR_ARGS="--confirm --scale 0.1" (ask before each stage, 10 % speed)
 DOOR_ARGS ?=
@@ -258,6 +258,17 @@ icp-check:
 icp-view: ros-build
 	$(XHOST)
 	$(ROS_RUN) bash -c 'ros2 run team_green_ros fit_view $(ICP_VIEW) & $(ROS_LAUNCH) sim:=true'
+
+# recorded captures + ICP's fit in RViz, light (no MoveIt): the arm at one capture's joints,
+# each capture's depth coloured, the CAD where each fit puts it. ICP runs first (on the host)
+CAPTURE ?= data/captures/20261214-101113-live
+CAPTURE_POSES ?= live1 live2 live3
+CAPTURE_ARM ?= $(firstword $(CAPTURE_POSES))
+CAPTURE_FIT ?= data/icp_$(notdir $(CAPTURE)).json
+capture-view: ros-build
+	PYTHONPATH= $(BIN)/python -m team_solution.icp_check $(CAPTURE) --poses $(CAPTURE_POSES) --out $(CAPTURE_FIT)
+	$(XHOST)
+	$(ROS_RUN) bash -c 'ros2 launch team_green_ros view.launch.py rviz:=capture.rviz > /dev/null 2>&1 & ros2 run team_green_ros capture_view $(CAPTURE) --poses $(CAPTURE_POSES) --arm $(CAPTURE_ARM) --fit $(CAPTURE_FIT)'
 
 # the knob's side face as a plane + a rough knob, from the 14.12. live poses (moves: asks first)
 SIDE_PLANE_ARGS ?=
