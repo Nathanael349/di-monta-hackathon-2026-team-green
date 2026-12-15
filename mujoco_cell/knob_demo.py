@@ -18,6 +18,11 @@ turn it clockwise to its end stop, and pull the door open holding it.
                                                           it is (the localisation's error)
     ... --hinge 0.015 0                                   the door's hinge 1.5 cm off the CAD's
     ... --no-adapt                                        the hinge not corrected from the force
+    ... --end-stop-load                                   14.12.'s 44 N, read while the knob is
+                                                          held at its end stop, gone once the
+                                                          door moves (the hinge error, hold2)
+    ... --bug-fixes                                       knob.py's --bug-fixes: with
+                                                          --end-stop-load, the door opens
 
 Many errors at once, in parallel: ``python -m mujoco_cell.knob_sweep`` (make knob-sweep).
 
@@ -34,14 +39,34 @@ import argparse
 import logging
 import threading
 
+import numpy as np
+
 from mujoco_cell import world as w
 from mujoco_cell.server import PORT, MujocoHardware, knob_cell, serve
+from team_solution import knob as knob_task
 from team_solution.door import DoorCell, DoorError, cabinet_offset
 from team_solution.hw_client import HardwareClient, HardwareError
-from team_solution.knob import MAX_OPEN, open_by_knob
+from team_solution.knob import BUG_FIXES_HELP, MAX_OPEN, open_by_knob
 
 # the cabinet as found on the cell, 10.12. (data/session_20261210/cell_as_found.json)
 AS_FOUND = [0.0868, 0.0083, 1.91]
+END_STOP_LOAD = np.array([-6.7, 43.8, 12.9])  # N: REAL 14.12., the knob held at its end stop
+
+
+def add_end_stop_load(hw: MujocoHardware) -> None:
+    """14.12.: holding the knob at its end stop (no easing off), the robot read ~44 N more,
+    gone once the door moved. Adds it to ``hw``'s force while the knob is turned and the door
+    shut. The caller sets ``knob.EASE`` to 0 (held at the end stop, as on the robot: the
+    default since 15.12.)."""
+    plain = hw.tcp_force
+
+    def tcp_force():
+        f, door = plain(), hw.door()
+        if door and door["deg"] < 0.5 and door["knob_deg"] < -7.0:  # turned, the door shut
+            f[:3] = (np.asarray(f[:3]) + END_STOP_LOAD).tolist()
+        return f
+
+    hw.tcp_force = tcp_force
 
 
 def run_case(
@@ -57,6 +82,8 @@ def run_case(
     hinge=(0.0, 0.0),
     measure: bool = False,
     drift=None,
+    bug_fixes: bool = False,
+    end_stop_load: bool = False,
 ) -> dict:
     """
     One run of the task in the cell: the cabinet at ``cabinet`` (DX DY YAW from the CAD, or
@@ -64,7 +91,9 @@ def run_case(
     ``eye``: the camera's pose reported this far off along its x (m, sideways at the looks: the
     hand-eye calibration's error), so the looks see the knob that far off sideways. ``hinge``:
     the door's hinge off the CAD's (m, door frame: ``world.build``'s ``hinge_shift``), unknown
-    to the task (ICP sees the door, not its hinge). ``measure``, ``drift``: ``open_by_knob``'s.
+    to the task (ICP sees the door, not its hinge). ``measure``, ``drift``, ``bug_fixes``:
+    ``open_by_knob``'s. ``end_stop_load``: ``add_end_stop_load``, and the knob held at its end
+    stop (``knob.EASE`` 0, for the process).
     Returns the task's ``out``, or ``{"error": why}``.
     """
     real = list(cabinet) if cabinet is not None else None
@@ -78,6 +107,9 @@ def run_case(
     hw = MujocoHardware(model, data)
     hw.rate = rate
     hw.eye_error[0, 3] = eye
+    if end_stop_load:
+        add_end_stop_load(hw)
+        knob_task.EASE = 0.0
     server = serve(hw, port)
     port = server.server_address[1]  # port 0: any free one
     done, result = threading.Event(), {}
@@ -89,7 +121,8 @@ def run_case(
             cab = cabinet_offset(cell, *belief) if belief else None
             hw_client = HardwareClient(f"http://localhost:{port}", timeout=120)
             result.update(open_by_knob(hw_client, cell, cabinet=cab, end_deg=open_deg, adapt=adapt,
-                                       measure=measure, drift=drift))  # fmt: skip
+                                       measure=measure, drift=drift,
+                                       bug_fixes=bug_fixes))  # fmt: skip
             logging.info("done: %s", result)
         except (DoorError, HardwareError) as err:
             logging.error("stopped: %s", err)
@@ -140,13 +173,20 @@ def main(argv: list[str] | None = None) -> None:
                     help="the door's hinge off the CAD's (m: towards the knob, out of the "
                          "door's front), the task not told")  # fmt: skip
     ap.add_argument("--no-adapt", action="store_true", help="don't correct the hinge from force")
+    ap.add_argument(
+        "--end-stop-load",
+        action="store_true",
+        help="14.12.'s 44 N at the knob's end stop, gone once the door moves",
+    )
+    ap.add_argument("--bug-fixes", action="store_true", help=BUG_FIXES_HELP)
     args = ap.parse_args(argv)
     if args.as_found:
         args.cabinet = AS_FOUND
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     run_case(args.cabinet, args.told, args.knob, args.rate, args.port, args.open_deg,
              not args.no_adapt, viewer=not args.headless, eye=args.eye,
-             hinge=args.hinge)  # fmt: skip
+             hinge=args.hinge, bug_fixes=args.bug_fixes,
+             end_stop_load=args.end_stop_load)  # fmt: skip
 
 
 if __name__ == "__main__":

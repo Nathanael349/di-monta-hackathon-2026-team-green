@@ -34,10 +34,20 @@ Visualization Manager:
       Size (Pixels): 2
       Decay Time: 0
     - Class: rviz_default_plugins/MarkerArray
-      Name: Workflow (step, marker, knob, hinge, paths)
+      Name: Workflow (marker, knob, hinge, paths)
       Enabled: true
       Topic:
         Value: /workflow/markers
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Namespaces: {}
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Labels (tick to show)
+      Enabled: false
+      Topic:
+        Value: /workflow/labels
         Depth: 1
         Durability Policy: Transient Local
         History Policy: Keep Last

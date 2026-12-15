@@ -151,7 +151,9 @@ export HOST_UID := $(shell id -u)
 export HOST_GID := $(shell id -g)
 export COMPOSE_PROJECT_NAME ?= teamgreen-$(notdir $(CURDIR))
 export ROS_DOMAIN_ID ?= 42
-ROS_IMAGE  := team-green/ros2:jazzy
+# the image's base: ROS_BASE=osrf/ros:humble-desktop reuses that image if it's already here
+export ROS_BASE ?= ros:humble-ros-base
+ROS_IMAGE  := team-green/ros2:humble
 COMPOSE    ?= docker compose -f docker/docker-compose.yml
 ROS_RUN    := $(COMPOSE) run --rm ros2
 # >= 1 stretches every trajectory (10 % -> 50 % -> 100 %: TIME_SCALE=10, 2, 1)
@@ -199,7 +201,7 @@ ros-clean:
 install-sim: $(BIN)/python
 	$(BIN)/pip install -e ".[dev,sim]"
 
-UR_SHARE := /opt/ros/jazzy/share/ur_description
+UR_SHARE := /opt/ros/humble/share/ur_description
 mujoco-model: ros-image
 	mkdir -p data/ur20_mujoco/visual
 	$(ROS_RUN) bash -c 'xacro $(UR_SHARE)/urdf/ur.urdf.xacro name:=ur20 ur_type:=ur20 \

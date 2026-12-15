@@ -437,10 +437,12 @@ def run(hw, cell: DoorCell, *, poses: dict = POSES, order=("pose3", "pose2"),
         aruco: dict | None = None, icp_poses=ICP_POSES, depth: float = MARKER_DEPTH,
         scale: float = 1.0, end_deg: float = knob.MAX_OPEN, confirm=None,
         show: Show | None = None, find_only: bool = False, near_look: bool = False,
-        drift=None, back_deg: float | None = None, watch=None) -> dict:  # fmt: skip
+        drift=None, back_deg: float | None = None, watch=None,
+        bug_fixes: bool = False) -> dict:  # fmt: skip
     """The whole workflow (the module's doc) on ``hw``. ``aruco``: the face from that marker
     (from ``order``'s poses, the first that sees it), else (``None``) from ICP at
-    ``icp_poses``. ``back_deg``, ``watch``: ``open_by_knob``'s (``latch_workflow``).
+    ``icp_poses``. ``back_deg``, ``watch``: ``open_by_knob``'s (``latch_workflow``);
+    ``bug_fixes``: ``open_by_knob``'s (``--bug-fixes``).
     ``confirm(step)``: before each step, may raise to stop. Returns what it found and
     ``open_by_knob``'s result."""
     if not 0 < scale <= 1:
@@ -502,7 +504,7 @@ def run(hw, cell: DoorCell, *, poses: dict = POSES, order=("pose3", "pose2"),
                                     confirm=confirm, seen=show.look_task, drift=drift,
                                     found=found, relook=near_look,
                                     back_deg=back_deg, watch=watch,
-                                    fitted=show.hinge_fit)  # fmt: skip
+                                    fitted=show.hinge_fit, bug_fixes=bug_fixes)  # fmt: skip
     return out
 
 
@@ -534,6 +536,7 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--marker-depth", type=float, default=MARKER_DEPTH,
                     help="m: the marker's face out of the knob's edge")  # fmt: skip
     ap.add_argument("--drift", metavar="FILE", help="knob.py's --drift")
+    ap.add_argument("--bug-fixes", action="store_true", help=knob.BUG_FIXES_HELP)
     ap.add_argument("--detector", default="auto", choices=("auto", "net", "opencv"),
                     help="the key cylinder in the image: auto = the centre detector on the "
                          "robot, OpenCV's circle in the sim")  # fmt: skip
@@ -600,7 +603,8 @@ def main(argv: list[str] | None = None, show: Show | None = None) -> int:
                   near_look=args.near_look, depth=args.marker_depth, scale=args.scale,
                   end_deg=args.open_deg,
                   confirm=term.ask if term else None, show=show, find_only=args.find_only,
-                  drift=knob.Drift.load(args.drift) if args.drift else None)  # fmt: skip
+                  drift=knob.Drift.load(args.drift) if args.drift else None,
+                  bug_fixes=args.bug_fixes)  # fmt: skip
     except (DoorError, HardwareError, ValueError) as err:
         logging.error("stopped: %s", err)
         if show is not None:

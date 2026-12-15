@@ -5,7 +5,9 @@ services:
     build:
       context: ..
       dockerfile: docker/ros2.Dockerfile
-    image: team-green/ros2:jazzy
+      args:
+        BASE: ${ROS_BASE:-ros:humble-ros-base}
+    image: team-green/ros2:humble
     # Host UID so files written to the bind mount (colcon build, data/) are not root-owned.
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     # Host networking: reaches the hardware server on localhost:8080, as `make run` does.
@@ -20,8 +22,9 @@ services:
       DISPLAY: ${DISPLAY:-:0}
       QT_X11_NO_MITSHM: "1"
       ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-42}
-      # Other teams share the network: our nodes only see nodes on this PC.
-      ROS_AUTOMATIC_DISCOVERY_RANGE: LOCALHOST
+      # Other teams share the network: our nodes only see nodes on this PC. (Humble has no
+      # ROS_AUTOMATIC_DISCOVERY_RANGE; ROS_LOCALHOST_ONLY is its equivalent.)
+      ROS_LOCALHOST_ONLY: "1"
       # Software OpenGL (Mesa llvmpipe): works on every PC, fast enough for one robot.
       LIBGL_ALWAYS_SOFTWARE: "1"
       MESA_LOADER_DRIVER_OVERRIDE: llvmpipe

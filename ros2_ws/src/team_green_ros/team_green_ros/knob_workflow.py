@@ -10,9 +10,9 @@ grip, turn, open) with what it is doing shown in RViz (``config/workflow.rviz``,
 - ``/workflow/tcp`` (Marker): the TCP (between the pads) where the joints put it, a red sphere
   (10 Hz): it should run along the cyan path;
 - ``/workflow/cloud`` (PointCloud2, ``base``): the whole depth, coloured: ICP's frames and
-  the last look's (on the robot; the sim's depth is only roughly like the D455's);
-- ``/workflow/markers`` (``base``; short labels at what they name only, the steps go to the
-  terminal): ICP's depth
+  the last look's, only within ``LOOK_RANGE`` of the camera (the face is nearer than the
+  D455's 0.4 m: what it reads at a look is what lies beyond, e.g. the floor in the sim);
+- ``/workflow/markers`` (``base``; the steps go to the terminal): ICP's depth
   (grey points), the cabinet's CAD where ICP puts it (``icp_cad``, pink points), its face and
   knob (magenta), or the marker and the face's normal (blue); the rough knob before the search
   (``rough``: magenta disc, the search's circle); each look's knob (yellow); the knob agreed
@@ -21,6 +21,7 @@ grip, turn, open) with what it is doing shown in RViz (``config/workflow.rviz``,
   green) and the knob's way on about it (``plan``, green arc); the motion running (cyan, the
   TCP's path) and the ones before (grey); ``--latch``: the door's inner face from the latch's
   marker (``inner``, blue) and the TCP square to it;
+- ``/workflow/labels`` (``base``): short labels at what they name (RViz: off by default);
 - ``/workflow/camera`` (Image): each look, annotated (the marker, the search, the disc found).
 
 It reaches the robot only through the hardware server (``HardwareClient``).
@@ -60,6 +61,7 @@ LABEL = (0, 0, 0.02)  # m: a label's text height; labels sit at what they name
 TCP_BALL = 0.02  # m: the TCP's sphere
 CAD_VOXEL = 0.03  # m: ICP's CAD points shown (~10k: the array is resent on each change)
 CLOUD_STRIDE = 3  # px: the cloud from every this-th pixel
+LOOK_RANGE = 1.0  # m: a look's depth shown only this near the camera
 
 
 def _m(ns, i, kind, rgba, size, pos=(0, 0, 0), points=(), text="", rot=None) -> Marker:
@@ -97,10 +99,12 @@ class RvizShow(kw.Show):
         self.node, self.side = node, side
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.pub = node.create_publisher(MarkerArray, "/workflow/markers", latched)
+        self.labels_pub = node.create_publisher(MarkerArray, "/workflow/labels", latched)
         self.pc = node.create_publisher(PointCloud2, "/workflow/cloud", latched)
         self.cam = node.create_publisher(Image, "/workflow/camera", latched)
         self.lock = threading.Lock()
         self.all: dict = {}
+        self.labels: dict = {}  # the text markers: their own topic, to switch off in RViz
         self.clouds: dict = {}  # name -> [(points, rgb)]: ICP's, the last look's
         self.n_step = 0
         self.cell = cell
@@ -108,9 +112,14 @@ class RvizShow(kw.Show):
 
     def _put(self, *markers: Marker) -> None:
         with self.lock:
+            texts = sum(m.type == Marker.TEXT_VIEW_FACING for m in markers)
             for m in markers:
-                self.all[(m.ns, m.id)] = m
-            self.pub.publish(MarkerArray(markers=list(self.all.values())))
+                text = m.type == Marker.TEXT_VIEW_FACING
+                (self.labels if text else self.all)[(m.ns, m.id)] = m
+            if texts < len(markers):
+                self.pub.publish(MarkerArray(markers=list(self.all.values())))
+            if texts:
+                self.labels_pub.publish(MarkerArray(markers=list(self.labels.values())))
 
     def step(self, text: str) -> None:
         self.n_step += 1
@@ -138,7 +147,13 @@ class RvizShow(kw.Show):
         self.cam.publish(_image(self.node, img))
 
     def cloud(self, frames, name: str) -> None:
+        from team_solution import cabinet as cab
+
         got = [frame_cloud(f, CLOUD_STRIDE) for f in frames]
+        if name == "look":  # beyond LOOK_RANGE: not the face (too near to read), what's behind
+            cams = [(cab.frame_flange(f) @ cab.flange_cam(f))[:3, 3] for f in frames]
+            near = [np.linalg.norm(p - c, axis=1) < LOOK_RANGE for (p, _), c in zip(got, cams)]
+            got = [(p[k], rgb[k]) for (p, rgb), k in zip(got, near)]
         self.clouds[name] = got
         got = [g for c in self.clouds.values() for g in c]
         pts, rgb = np.vstack([g[0] for g in got]), np.vstack([g[1] for g in got])

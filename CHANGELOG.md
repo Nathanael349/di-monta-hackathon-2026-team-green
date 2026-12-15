@@ -4,6 +4,44 @@ Newest first. One line per change that matters to a teammate or the jury.
 
 ## [Unreleased]
 
+- Knob: held at its end stop, not eased off (`knob.EASE` 0: 11.12. easing off let the latch
+  catch again; every 14.12. run that opened held it), and gripped with 80 N (`GRIP_FORCE`, the
+  server's most: 80 held to 44 deg on 14.12., 40 slipped on 10.12.). Held at the end stop, the
+  robot reads ~44 N of strain: run with `--bug-fixes`.
+- The 14.12. slot's robot fixes, from the hardware PC: each timed motion holds its last point
+  0.3 s (`knob.TRAJ_HOLD`; also the ROS bridge's and MoveIt's trajectories: without it every move
+  read "failed stalled"), a long single move goes in pieces (home at 10 %: over 60 s, HTTP 422).
+  The 2FG7's reading offset comes from the server's range (`knob.reading_from`: 0 on the robot's
+  since 14.12., 33.9 on the sim's); knob.yaml has the real open gap (`gripper_open_gap_mm` 37.1)
+  instead of the offset. The grip is judged by the width (`knob.HELD_MM` 18), not
+  `grip_detected` (False while it held the bar).
+- `--bug-fixes` (knob, knob_workflow, latch_workflow; off by default): 14.12.'s two door bugs.
+  The force's baseline is taken again once the door moves (not with the knob held at its end
+  stop: ~44 N off on the robot, which moved the hinge fit 31 mm), and each chunk of the arc
+  starts where the gripper is (no jump: the 86 N spike). Sim with 14.12.'s load: as before it
+  stops at the hinge guard with the knob pushed in; with the flag, 90 deg without a force stop.
+  To watch: `make mujoco-knob MUJOCO_ARGS="--as-found --told -0.005 0.010 1 --end-stop-load
+  --bug-fixes"` (`knob_demo`'s new `--end-stop-load`, `--bug-fixes`).
+- Knob grip: the depth from the lock's plate, not the knob's face. The open fingers, astride
+  the bar, go in until their tips meet the plate; the disc's face is `knob.FACE_ABOVE_PLATE`
+  in front of it. The knob is no longer pressed (14.12.: it has play along its axis, and the
+  run that held to 44 deg didn't touch it). The closed touch on the disc stays as the fallback:
+  no plate met, or the grip after the plate not on the bar. Sim: the same depth as the closed
+  touch within 0.4 mm, the knob pressed in 0.01 mm (0.23 before); the workflow (`--aruco`) to
+  90 deg.
+- IK (`geometry.ik`) 6.6x faster: its Jacobian is exact, from one FK pass (`_chain`), not
+  finite differences (7 FKs a step). The same solutions (within 4e-6 rad on 1500 poses). The
+  knob workflow's stop before the way onto the knob: 40 s -> 5 s; the door's chunk past the
+  wrist's singularity (~47-52 deg) plans in 8 s, not ~60. Its ~21 s of motion stays: the wrist
+  swings round there while the door hardly moves.
+- RViz workflow view: the text labels are on their own topic (`/workflow/labels`), off by
+  default (*Labels* in RViz). A look's depth is shown only within 1 m of the camera: the face is
+  nearer than the D455 reads, so what it showed was the floor beyond, far off the arm.
+- The ROS image is ROS 2 Humble (Ubuntu 22.04, Python 3.10), not Jazzy: `team-green/ros2:humble`
+  (`make ros-setup`, then `make ros-clean ros-build`). The OMPL pipeline config is in Humble's
+  format (`planning_plugin`, the adapters in one string; no start-state fixing, as before).
+  Nodes stay on this PC by `ROS_LOCALHOST_ONLY=1`. `ROS_BASE=osrf/ros:humble-desktop` builds on
+  that image if it's already there.
 - Fix: RViz drew the workflow's paths, knob, hinge and depth turned 180° about z from the arm.
   `knob_workflow`, `d455_view` and `fit_view` published in `base_link`, but our poses are in the
   controller's Base (the URDF's `base`). They now publish in `base`, and a path's end lies on the

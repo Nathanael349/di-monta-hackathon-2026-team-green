@@ -15,6 +15,7 @@ disc_diameter_mm: 14.5  # REAL: 14.1 mm seen from 30 cm (the detector's scale ch
 
 # the 2FG7
 gripper_tips_mm: 160.0            # REAL: flange -> fingertips (its label: 16 + 99 + 45 mm)
-gripper_reading_offset_mm: 33.9   # REAL: the server's width_mm - the real gap (33.9 with the
-                                  # fingers touching): its range is set for fingers outwards,
-                                  # they are inwards. 0 once the organisers fix that
+gripper_open_gap_mm: 37.1         # REAL: the gap between the fingers, open (they are mounted
+                                  # inwards). Until 11.12. the server read it as 71 mm (its range
+                                  # 33-71 set for fingers outwards: the gap + 33.9); since 14.12.
+                                  # as 37 (0-37: the real gap). knob.reading_from(hw) tells which

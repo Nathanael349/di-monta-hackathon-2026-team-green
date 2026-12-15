@@ -53,6 +53,18 @@ def to_hw_trajectory(
     return out_t, out_q
 
 
+END_HOLD = 0.3  # s: team_solution.knob.TRAJ_HOLD
+
+
+def held_end(times, positions, hold: float = END_HOLD) -> tuple[list[float], list[list[float]]]:
+    """The last point held ``hold`` s more. REAL 14.12.: servoj lags, and at the last point the
+    server's stopj left the arm ~0.002 rad short: "failed stalled" on every move without it."""
+    return [*map(float, times), float(times[-1]) + hold], [
+        *map(list, positions),
+        list(positions[-1]),
+    ]
+
+
 def sample(times, positions, t: float) -> list[float]:
     """Joint positions at time ``t``, linear between points, held at both ends."""
     q = np.asarray(positions, float)

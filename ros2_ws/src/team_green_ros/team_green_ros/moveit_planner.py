@@ -34,7 +34,7 @@ from sensor_msgs.msg import JointState
 from shape_msgs.msg import Mesh, MeshTriangle, SolidPrimitive
 
 from team_solution.door import CELL_FILE, DoorError
-from team_solution.joint_trajectory import JOINT_NAMES, reorder, to_hw_trajectory
+from team_solution.joint_trajectory import JOINT_NAMES, held_end, reorder, to_hw_trajectory
 from team_solution.scene import Box, CellScene, Cylinder, padded
 
 GROUP = "ur_manipulator"
@@ -100,7 +100,7 @@ def trajectory(names, points) -> tuple[list[float], list[list[float]]]:
     """MoveIt's ``JointTrajectory`` points as ``(times, positions)`` for ``hw.run_trajectory``."""
     positions = reorder(list(names), [list(p.positions) for p in points])
     times = [p.time_from_start.sec + p.time_from_start.nanosec * 1e-9 for p in points]
-    return to_hw_trajectory(times, positions)
+    return held_end(*to_hw_trajectory(times, positions))
 
 
 class PlanError(DoorError):

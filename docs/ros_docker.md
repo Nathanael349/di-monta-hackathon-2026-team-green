@@ -22,7 +22,7 @@ In RViz (*MotionPlanning* panel, *Planning* tab):
 ## How it works
 
 ```text
-            ┌───────────────────── Docker: team-green/ros2:jazzy ─────────────────────┐
+            ┌───────────────────── Docker: team-green/ros2:humble ────────────────────┐
   RViz ───► │ move_group (MoveIt) ── FollowJointTrajectory ──► hw_bridge              │
             │        ▲                                          │ SimHardware (sim)   │
             │        └──────────── /joint_states ◄──────────────┤ HardwareClient ─────┼─HTTP─► hardware server ─► UR20
@@ -68,8 +68,10 @@ don't need Docker and are unchanged.
 The same pattern as `ctrl_weld`, kept slim:
 
 - **The image holds dependencies only** ([docker/ros2.Dockerfile](../docker/ros2.Dockerfile)):
-  `ros:jazzy-ros-base` + MoveIt (move_group, OMPL, KDL, RViz plugin) + `ur_description` + RViz,
-  and `team_solution`'s Python dependencies from apt. No Gazebo, no desktop image, no source builds.
+  `ros:humble-ros-base` (ROS 2 Humble, Ubuntu 22.04, Python 3.10) + MoveIt (move_group, OMPL,
+  KDL, RViz plugin) + `ur_description` + RViz, and `team_solution`'s Python dependencies from apt
+  (numpy 1.21, scipy 1.8, OpenCV 4.5). `make ros-setup ROS_BASE=osrf/ros:humble-desktop` builds
+  on that image instead, if it's already on the PC (less to download and store). No Gazebo, no desktop image, no source builds.
   The cell is simulated in MuJoCo in the venv instead ([mujoco.md](mujoco.md)): `make ros-mujoco`
   drives it from RViz. The image only writes the UR20 model for it (`make mujoco-model`).
 - **Your checkout is bind-mounted** at `/ws`. colcon builds into `ros2_ws/` of this checkout
@@ -80,7 +82,7 @@ The same pattern as `ctrl_weld`, kept slim:
   targets run `xhost +SI:localuser:$USER`, so the container's window opens on your desktop (X11
   or XWayland).
 - **Host networking,** so the bridge reaches the server on `localhost:8080`. Nodes only discover
-  nodes on this PC (`ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`, `ROS_DOMAIN_ID=42`), never another
+  nodes on this PC (`ROS_LOCALHOST_ONLY=1`, `ROS_DOMAIN_ID=42`), never another
   team's. Two stacks on the same PC (two clones, or `ros-sim` while testing) need different
   domains, or their MoveIt and bridges answer each other: `ROS_DOMAIN_ID=43 make ros-sim`.
 
@@ -157,7 +159,7 @@ fails MoveIt's final check is planned again (3 tries), then the task stops befor
 - **Ask the organisers first** whether Docker may run there. Until then, `make run` (plain venv)
   is how we run in the slot, and `make ros-sim` is a desk tool.
 - Build the image before the slot (it needs internet). If needed, bring it with
-  `docker save team-green/ros2:jazzy | gzip > img.tgz` and `docker load < img.tgz`.
+  `docker save team-green/ros2:humble | gzip > img.tgz` and `docker load < img.tgz`.
 - Leave the PC as you found it: no running containers (`make ros-down`).
 
 ## Next steps

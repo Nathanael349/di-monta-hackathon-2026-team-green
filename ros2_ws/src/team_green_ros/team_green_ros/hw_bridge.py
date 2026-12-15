@@ -24,7 +24,13 @@ from rclpy.node import Node
 from sensor_msgs.msg import JointState
 
 from team_solution.hw_client import HardwareClient, HardwareError
-from team_solution.joint_trajectory import JOINT_NAMES, reorder, sample, to_hw_trajectory
+from team_solution.joint_trajectory import (
+    JOINT_NAMES,
+    held_end,
+    reorder,
+    sample,
+    to_hw_trajectory,
+)
 
 Result = FollowJointTrajectory.Result
 
@@ -120,7 +126,7 @@ class HwBridge(Node):
         try:
             positions = reorder(traj.joint_names, [p.positions for p in traj.points])
             times = [p.time_from_start.sec + p.time_from_start.nanosec * 1e-9 for p in traj.points]
-            times, positions = to_hw_trajectory(times, positions, self.time_scale)
+            times, positions = held_end(*to_hw_trajectory(times, positions, self.time_scale))
         except ValueError as err:
             return self._abort(goal_handle, f"invalid trajectory: {err}")
         self.get_logger().info(f"executing {len(times)} points, {times[-1]:.1f} s")

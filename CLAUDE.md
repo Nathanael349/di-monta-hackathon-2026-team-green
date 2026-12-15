@@ -31,7 +31,7 @@ work on a branch, update its file in the same commit: the state, the numbers, th
 - Don't commit data archives (`*.zip` in the root: recorded frames).
 - Before a commit, run `make check` (ruff + pytest) and check its exit code. ROS package tests
   run in the container:
-  `docker compose -f docker/docker-compose.yml run --rm ros2 bash -c 'source /opt/ros/jazzy/setup.bash && cd ros2_ws/src/team_green_ros && python3 -m pytest -q test'`
+  `docker compose -f docker/docker-compose.yml run --rm ros2 bash -c 'source /opt/ros/humble/setup.bash && cd ros2_ws/src/team_green_ros && python3 -m pytest -q test'`
   After a change to the ROS package, run `make ros-build`.
 - Docs are kept with the code: `docs/mujoco.md`, `docs/ros_docker.md`, `CHANGELOG.md`
   (Unreleased).

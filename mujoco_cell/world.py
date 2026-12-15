@@ -19,6 +19,8 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
+from team_solution.sim_hw import TWOFG_RANGE_MM
+
 ROOT = Path(__file__).resolve().parents[1]
 CAD = ROOT / "models"  # the organisers' CAD of the cell
 ARM_XML = ROOT / "data/ur20_mujoco/ur20.xml"  # `make mujoco-model`
@@ -140,8 +142,7 @@ BASE_LATCH_ARUCO = {"dict": "DICT_4X4_50", "id": 1, "side": 0.035}  # fits the f
 def knob_size(path=None) -> dict:
     """``knob.yaml`` in m: ``width``, ``length``, ``thickness`` (the bar), ``disc_height`` (the
     disc's face above the edge), ``disc_diameter``, ``gripper_tips`` (flange -> fingertips),
-    ``gripper_reading_offset`` (the server's width - the real gap); and ``gap``, plate -> the
-    bar's back."""
+    ``gripper_open_gap`` (the fingers' gap, open); and ``gap``, plate -> the bar's back."""
     import yaml
 
     raw = yaml.safe_load(open(path or KNOB_FILE))
@@ -172,17 +173,20 @@ KNOB_STICK = 5e4  # N/m: stuck, the friction holds the knob as this stiff a spri
 # load: 8 N pushed it fully in within 2 s)
 
 # --- end effector, ``build(gripper="2fg7")``: OnRobot 2FG7, as on the cell (REAL 10.12.): the
-# fingers mounted inwards, but the server is configured for outwards: it reports the gap plus
-# ``gripper_reading_offset_mm`` (33.9 with the fingers touching), in its 33-71 mm range
-# (team_solution.sim_hw, as here). Flange -> fingertips ``gripper_tips_mm`` (the label on it:
-# 16 + 99 + 45 mm). Both in knob.yaml. How the 1.1 kg splits is a GUESS. Tool0: they close along x
+# fingers mounted inwards. The sim's server is the old one, configured for outwards
+# (team_solution.sim_hw's 33-71 mm range): it reports the gap plus TWOFG_READING (33.9 with the
+# fingers touching). The robot's reports the real gap since 14.12. (0-37 mm); the task reads
+# which from the range the server reports (team_solution.knob.reading_from). Flange ->
+# fingertips ``gripper_tips_mm`` (the label on it: 16 + 99 + 45 mm); the open gap
+# ``gripper_open_gap_mm``: both in knob.yaml. How the 1.1 kg splits is a GUESS. Tool0: they
+# close along x
 TWOFG_TIP = knob_size()["gripper_tips"]
-TWOFG_READING = knob_size()["gripper_reading_offset"] * 1000  # mm
+TWOFG_OPEN = knob_size()["gripper_open_gap"]  # m between the fingers, open (REAL 37.1 mm)
+TWOFG_READING = TWOFG_RANGE_MM[1] - 1000 * TWOFG_OPEN  # mm: the server's widest (71) - the gap
 TWOFG_FINGER = (0.008, 0.018, 0.045)  # each: thickness (x), width (y), length (z)
 TWOFG_BODY = (0.090, 0.071, TWOFG_TIP - TWOFG_FINGER[2])  # x, y, z from the flange (16 + 99)
 TWOFG_MASS = 1.1
 TWOFG_TCP = TWOFG_TIP - 0.006  # flange -> the middle of the finger pads, 6 mm short of the tips
-TWOFG_OPEN = (71.0 - TWOFG_READING) / 1000  # m between the fingers, open (the server's 71 mm)
 # GUESS: the pads' friction (rubber): they hold 2 x MU x the grip force pulled along them. REAL:
 # 40 N held the knob against 123 N at its end stop, and slipped from 70 deg of door
 TWOFG_PAD_MU = 1.0

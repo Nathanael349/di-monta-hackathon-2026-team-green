@@ -46,6 +46,23 @@ def test_fk_ik_roundtrip():
     assert sol is not None and np.allclose(geometry.fk(sol), geometry.fk(q), atol=1e-5)
 
 
+@pytest.mark.parametrize("tool", [None, [0.0, 0.0, 0.154, 0.0, 0.0, 0.0]])
+def test_ik_jacobian_is_fk_differentiated(tool):
+    """IK's exact Jacobian (``_chain``) is FK's, by finite differences, near the wrist's
+    singularity too; and ``_chain``'s transform is ``fk_matrix``'s."""
+    t_tool = geometry.posture_to_matrix(tool) if tool else None
+    for q in ([0.3, -1.2, 1.4, -0.5, 0.7, 0.1], [0.86, -0.47, 0.81, 2.8, 1e-3, 0.17]):
+        t, jac = geometry._chain(q, t_tool)
+        assert np.allclose(t, geometry.fk_matrix(q, tool), atol=1e-12)
+        h, fd = 1e-7, np.empty((6, 6))
+        for i in range(6):
+            dq = np.add(q, np.eye(6)[i] * h)
+            t2 = geometry.fk_matrix(dq, tool)
+            fd[:3, i] = (t2[:3, 3] - t[:3, 3]) / h
+            fd[3:, i] = geometry.matrix_to_rotvec(t2[:3, :3] @ t[:3, :3].T) / h
+        assert np.abs(jac - fd).max() < 1e-5
+
+
 def test_backproject_image_centre_is_on_the_optical_axis():
     k = {"fx": 600.0, "fy": 600.0, "cx": 320.0, "cy": 240.0}
     assert np.allclose(geometry.backproject(320, 240, 0.8, k), [0, 0, 0.8])

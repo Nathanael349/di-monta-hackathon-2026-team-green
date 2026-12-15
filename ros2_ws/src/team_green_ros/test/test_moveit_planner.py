@@ -56,8 +56,8 @@ def test_moveits_trajectory_becomes_the_servers():
         at = Duration(sec=int(t), nanosec=int(t % 1 * 1e9))
         pts.append(JointTrajectoryPoint(positions=list(q[::-1]), time_from_start=at))
     times, positions = trajectory(names, pts)
-    assert np.allclose(times, [0.0, 0.5, 1.25])
-    assert np.allclose(positions[-1], np.add(HOME, 0.2))
+    assert np.allclose(times, [0.0, 0.5, 1.25, 1.55])  # the end held 0.3 s (REAL 14.12.)
+    assert np.allclose(positions[-2:], [np.add(HOME, 0.2)] * 2)
 
 
 def test_the_request_goes_to_the_goal_within_the_speed():

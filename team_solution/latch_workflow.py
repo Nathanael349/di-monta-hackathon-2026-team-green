@@ -409,7 +409,8 @@ def main(argv: list[str] | None = None, show: kw.Show | None = None) -> int:
                   poses=kw.load_poses(args.poses), order=args.order,
                   aruco=aruco if args.aruco else None, icp_poses=args.icp_poses,
                   near_look=args.near_look, depth=args.marker_depth,
-                  drift=knob.Drift.load(args.drift) if args.drift else None)  # fmt: skip
+                  drift=knob.Drift.load(args.drift) if args.drift else None,
+                  bug_fixes=args.bug_fixes)  # fmt: skip
     except (DoorError, HardwareError, ValueError) as err:
         logging.error("stopped: %s", err)
         if show is not None:

@@ -45,9 +45,8 @@ def _frame(seed: int, marker: bool = True, decoy=None) -> dict:
     color = np.full((h, w, 3), 90, np.uint8)
     # the marker, drawn where its corners project (OpenCV's order: TL, TR, BR, BL)
     m = sp.MARKER
-    img = cv2.aruco.generateImageMarker(
-        cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, m["dict"])), m["id"], 300
-    )
+    draw = getattr(cv2.aruco, "generateImageMarker", None) or cv2.aruco.drawMarker  # < 4.7
+    img = draw(cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, m["dict"])), m["id"], 300)
     img = cv2.copyMakeBorder(img, 60, 60, 60, 60, cv2.BORDER_CONSTANT, value=255)
     s = MARKER_SIDE / 2 * 420 / 300  # the white border too
     mc = C + UP * MARKER_UP

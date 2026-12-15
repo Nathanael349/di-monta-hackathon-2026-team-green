@@ -10,7 +10,7 @@ import pytest
 mujoco = pytest.importorskip("mujoco", reason="`make install-sim`")
 from mujoco_cell import world as w  # noqa: E402
 from mujoco_cell.server import MujocoHardware, serve  # noqa: E402
-from team_solution.geometry import fk_matrix  # noqa: E402
+from team_solution.geometry import fk_matrix, rotvec_to_matrix  # noqa: E402
 from team_solution.hw_client import HardwareClient, HardwareError  # noqa: E402
 
 if not w.ARM_XML.exists():
@@ -580,7 +580,9 @@ def test_the_2fg7_grips_the_bar_only_when_it_is_between_its_fingers():
         p = knob.plan(c, knob.nominal_disc(c), up)
         hw.move_path(p.approach, speed=0.5)  # pre -> the grip, from beside it: 12 mm over
         g = hw.gripper("close", force_n=knob.GRIP_FORCE)
+        assert knob.reading_from(hw) == 33.9  # the sim's server: the old one's reading
         assert abs(g["width_mm"] - knob.reading_mm()) < 0.5 and g["grip_detected"]
+        assert knob.holding(g)
         assert abs(g["width_mm"] - 55.7) < knob.GRIP_TOL_MM  # what the robot read on 10.12.
         assert hw.door()["held"]
         hw.move_path(p.turn[:9], speed=0.3)  # 9 deg clockwise: open (the robot's 9.4)
@@ -707,8 +709,9 @@ def test_pressing_stops_a_chunk_when_the_knob_is_pushed_in():
 
 def test_the_knob_task_copes_with_the_localisations_error():
     """The cabinet where it stood on 10.12., the task told it 5 mm and 10 mm off and turned 1
-    deg (ICP's error): the fingers find the knob's depth by touch, the probe the door's give, and
-    the force moves the hinge to where it is: the door comes open without a force stop."""
+    deg (ICP's error): the open fingers find the knob's depth on the lock's plate (the knob not
+    pressed in: the closed touch on it gives the same within 0.4 mm), the probe the door's give,
+    and the force moves the hinge to where it is: the door comes open without a force stop."""
     from mujoco_cell.knob_demo import AS_FOUND, run_case
     from mujoco_cell.knob_sweep import hinge_off
 
@@ -717,7 +720,9 @@ def test_the_knob_task_copes_with_the_localisations_error():
     assert "error" not in out, out.get("error")
     assert out["open_deg"] == 30.0 and out["way_in"] == "along its axis"
     assert abs(out["grip_mm"] - 55.9) < 1.5
-    assert 3 < out["touch_mm"] < 10  # 5 mm shallower than the plane: felt
+    assert out["depth_by"] == "plate"
+    assert 2 < out["touch_mm"] < 10  # shallower than the plane: felt
+    assert out["truth"]["knob_in_most_mm"] < 0.1  # never pressed in
     assert abs(out["stiffness_n_mm"] - w.DOOR_PLAY_STIFF / 1000) < 3
     want = -np.asarray(hinge_off(told)) / 1000  # the correction: back to the true hinge
     assert np.linalg.norm(np.asarray(out["hinge_mm"]) / 1000 - want) < 0.004
@@ -738,6 +743,70 @@ def test_the_grip_finds_the_knob_the_looks_put_off_sideways(eye):
     assert abs(out["grip_mm"] - 55.9) < 1.5
     assert abs(out["grip_shift_mm"] + 1000 * eye) < 1.5  # back to where the knob is
     assert abs(out["touch_mm"]) < 2
+
+
+@pytest.mark.parametrize("plate", ["nearer", "none"])
+def test_the_grip_falls_back_to_touching_the_disc(plate, monkeypatch):
+    """The lock's plate nearer the disc's face than knob.yaml has it (7 mm: the grip, planned from
+    it, closes in front of the bar), or not met at all: the closed fingers touch the disc, and
+    the grip holds the bar."""
+    from mujoco_cell.knob_demo import AS_FOUND, run_case
+    from team_solution import knob
+
+    if plate == "nearer":
+        monkeypatch.setattr(knob, "FACE_ABOVE_PLATE", knob.FACE_ABOVE_PLATE + 0.007)
+    else:  # the open touch stops short of the plate
+        monkeypatch.setattr(knob, "PLATE_OVER", knob.TOUCH_OVER - knob.FACE_ABOVE_PLATE)
+    out = run_case(AS_FOUND, None, rate=6.0, port=0, open_deg=5.0)
+    assert "error" not in out, out.get("error")
+    assert out["depth_by"] == "touch" and out["open_deg"] == 5.0
+    assert abs(out["grip_mm"] - 55.9) < 1.5
+    assert abs(out["touch_mm"]) < 2
+
+
+@pytest.mark.parametrize("bug_fixes", [False, True], ids=["as-was", "bug-fixes"])
+def test_the_end_stops_load_doesnt_move_the_hinge_with_bug_fixes(bug_fixes, monkeypatch):
+    """14.12.: holding the knob at its end stop (no easing off), the robot read ~44 N that went
+    once the door moved. Taken as the baseline, it read as the door pushing the knob: the fit
+    moved the hinge 31 mm and stopped (here also: the knob pushed in). ``--bug-fixes`` takes the
+    baseline again once the door moves, and the door opens without a force stop."""
+    from mujoco_cell.knob_demo import AS_FOUND, END_STOP_LOAD, run_case
+    from team_solution import knob
+
+    monkeypatch.setattr(knob, "EASE", knob.EASE)  # run_case sets it to 0: put it back after
+    out = run_case(AS_FOUND, [-0.005, 0.010, 1.0], rate=6.0, port=0, open_deg=90.0,
+                   bug_fixes=bug_fixes, end_stop_load=True)  # fmt: skip
+    if not bug_fixes:
+        assert "the force puts the hinge" in out.get("error", ""), out
+        return
+    assert "error" not in out, out.get("error")
+    assert out["open_deg"] == 90.0
+    assert np.linalg.norm(np.asarray(out["rebased_n"]) + END_STOP_LOAD) < 15  # the load, gone
+    assert max(out["force_peaks"]) < knob.FORCE_LIMIT  # no force stop
+    assert out["truth"]["knob_in_most_mm"] < 1
+
+
+def test_the_arc_from_the_gripper_starts_there_and_ends_on_the_plan():
+    """``arc``'s ``t_from`` (``--bug-fixes``): the gripper 5 mm and 1 deg off the planned arc:
+    the first waypoint near it (no jump), the last on the planned arc."""
+    from team_solution import knob
+
+    cell = knob.DoorCell.load()
+    q = knob.GRIP_SEED
+    t_shut = fk_matrix(q)
+    plan, _ = knob.arc(cell, t_shut, 0.0, 10.0, q)
+    t_off = fk_matrix(plan[3])  # 0.75 deg on
+    t_off[:3, 3] += [0.003, -0.004, 0.0]
+    t_off[:3, :3] = rotvec_to_matrix([0.0, 0.0, np.radians(1.0)]) @ t_off[:3, :3]
+    path, deg = knob.arc(cell, t_shut, 0.75, 10.0, plan[3], t_from=t_off)
+    first, last = fk_matrix(path[0]), fk_matrix(path[-1])
+    step = np.linalg.norm(fk_matrix(plan[4])[:3, 3] - fk_matrix(plan[3])[:3, 3])  # one waypoint
+    assert np.linalg.norm(first[:3, 3] - t_off[:3, 3]) < step + 0.0005  # no jump
+    old = fk_matrix(knob.arc(cell, t_shut, 0.75, 10.0, plan[3])[0][0])
+    assert np.linalg.norm(old[:3, 3] - t_off[:3, 3]) > 0.0045  # as was: the 5 mm, at once
+    want = knob.door_motion(cell, 10.0) @ t_shut
+    assert np.linalg.norm(last[:3, 3] - want[:3, 3]) < 1e-4
+    assert deg[-1] == pytest.approx(10.0)
 
 
 def test_the_knob_plan_keeps_clear_of_the_cell_and_of_itself():

@@ -552,8 +552,11 @@ The face comes from ICP unless `--aruco` is given, on the robot and in the sim a
 
 RViz (`config/workflow.rviz`) shows the run in order:
 
-- **The point cloud** (`/workflow/cloud`, coloured): ICP's frames, plus the last look's. It is
-  meant for the robot; the sim's depth is only roughly like the D455's.
+- **The point cloud** (`/workflow/cloud`, coloured): ICP's frames, plus the last look's within
+  1 m of the camera (`LOOK_RANGE`). At a look the face is nearer than the D455's 0.4 m, so it
+  has no depth there; what's left was the floor far beyond (in the sim), which looked like a
+  scan off the arm. With `--aruco` (no ICP) the cloud is therefore nearly empty. It is meant
+  for the robot; the sim's depth is only roughly like the D455's.
 - **ICP's fit** (as `make icp-view` shows it for captures): the depth it used (grey), the
   cabinet's CAD where it puts it (pink points), its face and knob (magenta). With `--aruco`: the
   marker and its normal (blue).
@@ -569,8 +572,9 @@ RViz (`config/workflow.rviz`) shows the run in order:
   latch, the door's inner face from the latch's marker (blue) and the TCP square to it.
 
 The TCP is a red sphere (`/workflow/tcp`, from the joints at 10 Hz): it runs along the cyan
-path. The labels are short, set at what they name (rough knob, knob, hinge (CAD), hinge
-(force), the inner face); the steps and the log go to the terminal. `/workflow/camera` has each
+path. The labels (rough knob, knob, hinge (CAD), hinge (force), the inner face) are on their
+own topic, `/workflow/labels`, off in RViz (*Labels*: tick to show); the steps and the log go to
+the terminal. `/workflow/camera` has each
 look, annotated.
 
 ### The latch on the table: the door caught open (sim only)

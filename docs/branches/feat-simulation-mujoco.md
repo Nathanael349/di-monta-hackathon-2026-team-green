@@ -126,7 +126,7 @@ RViz (`plan.rviz`) shows three things:
   stays for the sim and as `--detector opencv`). Its heatmap peak is the key cylinder's face; the
   ray onto the plane, the bar and the checks are as before, but no size check (it gives no size).
   10.12.'s real frames: 1.1 / 1.4 mm from OpenCV's (peaks 0.91 / 0.78). ONNX fp32: the fp16 file
-  is half the size but OpenCV 4.6 (the ROS image) can't read it. `feat/vision_model`'s YOLO
+  is half the size but OpenCV 4.5/4.6 can't read it (the fp32 file runs on the ROS image's 4.5.4). `feat/vision_model`'s YOLO
   (15 phone photos) found nothing in the robot's frames.
 - **Perception is real, not hardcoded.** The CAD position only aims the camera and limits the
   search to ±6 cm (`ROI`). The disc comes from OpenCV `HoughCircles`, refined by `fitEllipse`,
@@ -305,8 +305,46 @@ RViz (`plan.rviz`) shows three things:
   chunk (the robot, with stops at every waypoint: 11–54 N). MoveIt not rerun since the touch and
   the hinge fit.
 - **ROS image** needs `python3-opencv` (`docker/ros2.Dockerfile`; `make ros-setup`).
+- **ROS image is Humble** (14.12.; Ubuntu 22.04, Python 3.10, numpy 1.21, OpenCV 4.5.4): MoveIt
+  plans and hw_bridge executes on SimHardware. Under Pillow 9.0 depth PNGs load as int32 (same
+  values); `test_capture_poses` / `test_sim_hw` would fail on that in the image (they run on the host).
 
 ## Open items / before the robot
+
+- **14.12. slot, from its data (`dataaaa.zip`, analysed 15.12.):**
+  - The slot's fixes were on the hardware PC only. **Brought here (15.12.):** `_timing` splitting
+    a long single move (HTTP 422), the end held 0.3 s ("stalled"; the ROS bridge too), the
+    gripper's offset from the server's range, the grip by the width. **Not yet:** the marker
+    masked white (`knob_workflow.masked`), the scratch scripts' GRIP_DEPTH +5 mm (the plate grip
+    already goes about that deep; the closed-touch fallback would need it) and TURN 30 (with a
+    deep grip the end stop was at -11.5 deg: 15 suffices). EASE 0 and GRIP_FORCE 80: brought here
+    (15.12.); held at the end stop, run with `--bug-fixes` (the ~44 N strain as the baseline).
+  - `f_shut` is taken holding the knob at its end stop: ~35-45 N off once the latch lets go.
+    (The reading just after the grip, before the turn, is ~27 N off too: only one with the
+    door moving is clean.)
+  - Each chunk's arc is planned from `t_shut` about the refitted hinge, not from the gripper:
+    continue1's 86 N spike was the first waypoint 4.4 mm towards the hinge.
+  - **Both fixed behind `--bug-fixes`** (knob.py, knob_workflow, latch_workflow; default: as
+    before): the baseline taken again after the first chunk (2 deg), all but the radial strain
+    the arc can have built by then (stiffness x |u - u0| x HINGE_SIGMA: < 1 N on the robot's
+    2-3 N/mm door); each chunk from the gripper's pose, the gap to the planned arc (position
+    and turn) taken up over the chunk; HingeFit then measures the arm's place off ICP's arc
+    (`add(..., at=)`). Sim, 14.12.'s load put back (+44 N, gone once the door moves; EASE 0):
+    as before it stops "hinge 31 mm from ICP" with the knob pushed 6 mm in (keyed); with the
+    flag to 90 deg, no force stop (test_the_end_stops_load_...). Without that load the flag
+    changes little (the singularity chunk's peak varies 41-72 N with sub-mm hinge changes).
+    Keeping the whole radial change (sim: 72 N, 2 stops) or none (the stiff sim door's real
+    strain taken out: 70 N) were worse.
+  - Found on the way, not fixed: `open_deg` 60 fails the up-front plan ("off the knob: the arm
+    would flip"), 90 doesn't.
+  - The force at 49-54 deg and the protective stop were real: radial to the door (tangential
+    <= 6 N), 73 N still with the fingers open, gone on backing off. The arm turned about a
+    hinge ~9 mm off the door's (the grip point's circle: centre (112, -1316) mm, r 604.6). Not
+    the singularity: keep the force limit on.
+  - Our nominal FK is 1.5-3.5 mm off the controller's `tcp_posture` (vision uses the latter).
+  - Plate touch (now the grip's depth): `FACE_ABOVE_PLATE` (knob.yaml's disc_height_mm - 3 mm)
+    is a GUESS; the 14.12. open fingers went 22 mm past the face and met nothing. Measure the
+    disc's face above the plate before the next slot.
 
 - **D455 depth reads ~6 % long at 0.7 m** (14.12. live captures, `side_plane`): a 76 mm ArUco
   from colour alone sits 26-29 mm in front of the depth plane in all three views, and with
